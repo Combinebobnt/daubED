@@ -7,7 +7,7 @@ from __future__ import annotations
 import pytest
 from ops_fixtures import rgba_doc
 from PyQt5.QtCore import QUrl
-from PyQt5.QtWidgets import QDialog, QDialogButtonBox, QTabWidget
+from PyQt5.QtWidgets import QDialog, QDialogButtonBox, QTabWidget, QVBoxLayout
 
 from daubed.core.options import IntOption, OptionState
 from daubed.ops import OPERATIONS, json_op
@@ -16,6 +16,7 @@ from daubed.ui.addon_host import AddonHost
 from daubed.ui.dialog_help import (
     HELP_BUTTON_TIP,
     NO_DESCRIPTION,
+    POPUP_GAP,
     install_help_button,
     option_tooltip,
     plain_title,
@@ -204,14 +205,65 @@ def test_a_number_shows_its_range_and_default_with_the_unit_once(qapp):
     dialog.deleteLater()
 
 
-def test_the_popup_opens_beside_its_dialog_not_over_it(qapp):
+def _forced_overlap(dialog, popup) -> int:
+    """How far the popup must overlap its dialog on this screen, side by side."""
+    screen = dialog.screen().availableGeometry()
+    both = dialog.frameGeometry().width() + popup.frameGeometry().width()
+    return max(0, both - screen.width())
+
+
+def test_the_popup_covers_no_more_of_its_dialog_than_the_screen_forces(qapp):
+    # Font-independent: whether a side has room turns on the font an earlier test left.
     dialog = OperationDialog(OPERATIONS["blur"](), rgba_doc())
     dialog.show()
     dialog.move(0, 0)
     dialog.help_button.click()
     popup = dialog.help_button.popup
-    assert not popup.frameGeometry().intersects(dialog.frameGeometry())
+    shared = popup.frameGeometry().intersected(dialog.frameGeometry())
+    assert shared.width() <= _forced_overlap(dialog, popup)
     dialog.reject()
+    dialog.deleteLater()
+
+
+def _placed(width: int, at_right_edge: bool):
+    """A fixed-size dialog at the screen's left or right edge, and its open popup."""
+    dialog, box = _addon_dialog()
+    QVBoxLayout(dialog).addWidget(box)
+    button = install_help_button(dialog, box, [HelpEntry("Label", "Text.")], title="t")
+    dialog.setFixedSize(width, 120)
+    dialog.show()
+    screen = dialog.screen().availableGeometry()
+    x = screen.right() + 1 - dialog.frameGeometry().width() if at_right_edge else screen.left()
+    dialog.move(x, screen.top())
+    button.click()
+    return dialog, button.popup, screen
+
+
+@pytest.mark.parametrize("at_right_edge", [False, True], ids=["opens_right", "opens_left"])
+def test_the_popup_opens_beside_its_dialog_not_over_it(qapp, at_right_edge):
+    dialog, popup, screen = _placed(300, at_right_edge)
+    shown, own = popup.frameGeometry(), dialog.frameGeometry()
+    assert screen.width() >= own.width() + POPUP_GAP + shown.width()
+    if at_right_edge:
+        assert shown.right() + POPUP_GAP + 1 == own.left()
+    else:
+        assert shown.left() == own.right() + POPUP_GAP + 1
+    assert screen.contains(shown)
+    dialog.deleteLater()
+
+
+@pytest.mark.parametrize("at_right_edge", [False, True], ids=["left_edge", "right_edge"])
+def test_with_no_room_either_side_the_popup_sits_flush_on_the_roomier_one(qapp, at_right_edge):
+    dialog, popup, screen = _placed(500, at_right_edge)
+    shown = popup.frameGeometry()
+    assert _forced_overlap(dialog, popup) > 0
+    assert screen.contains(shown)
+    if at_right_edge:
+        assert shown.left() == screen.left()
+    else:
+        assert shown.right() == screen.right()
+    shared = shown.intersected(dialog.frameGeometry())
+    assert shared.width() == _forced_overlap(dialog, popup)
     dialog.deleteLater()
 
 

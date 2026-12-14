@@ -192,16 +192,32 @@ class DialogHelpPopup(QDialog):
     def _place_beside_parent(self) -> None:
         """Beside the dialog it explains, right if it fits on the screen and
         left otherwise, rather than Qt's default of centred over it, which
-        hides the very controls the popup describes."""
+        hides the very controls the popup describes.
+
+        On a screen too narrow for either side it goes flush against the edge
+        with more room, overlapping the dialog only as far as the screen
+        forces. Clamping the left placement to the screen instead would put a
+        dialog at the left edge entirely under its popup. The popup's frame is
+        not known until it is first shown, so the dialog's own frame margins
+        stand in for it: both get the same decorations."""
         parent = self.parentWidget()
         if parent is None or not parent.isVisible():
             return
         frame = parent.frameGeometry()
         screen = parent.screen().availableGeometry()
-        x = frame.right() + POPUP_GAP
-        if x + self.width() > screen.right():
-            x = max(screen.left(), frame.left() - POPUP_GAP - self.width())
-        y = max(screen.top(), min(frame.top(), screen.bottom() - self.height()))
+        width = self.width() + frame.width() - parent.width()
+        height = self.height() + frame.height() - parent.height()
+        right = frame.right() + 1 + POPUP_GAP
+        left = frame.left() - POPUP_GAP - width
+        if right + width - 1 <= screen.right():
+            x = right
+        elif left >= screen.left():
+            x = left
+        elif screen.right() - frame.right() >= frame.left() - screen.left():
+            x = max(screen.left(), screen.right() + 1 - width)
+        else:
+            x = screen.left()
+        y = max(screen.top(), min(frame.top(), screen.bottom() + 1 - height))
         self.move(x, y)
 
     def _on_anchor_clicked(self, url: QUrl) -> None:

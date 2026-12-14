@@ -71,13 +71,26 @@ class _DiesImmediately:
         return 1
 
 
+class _ModuleOverlay:
+    """A module as bootstrap sees it: the given attributes replaced, the rest
+    the real module's. Setting the real `os.name` to "posix" on Windows makes
+    every `Path()` in the process a PosixPath, which cannot be built there, so
+    pytest's own failure report raised and took the worker down with it."""
+
+    def __init__(self, module, **overrides) -> None:
+        self._module = module
+        self.__dict__.update(overrides)
+
+    def __getattr__(self, name):
+        return getattr(self._module, name)
+
+
 def test_relaunch_in_terminal_does_not_report_success_for_a_dead_process(
     monkeypatch,
 ) -> None:
-    monkeypatch.setattr(bootstrap, "os", bootstrap.os)
-    monkeypatch.setattr(bootstrap.os, "name", "posix")
+    monkeypatch.setattr(bootstrap, "os", _ModuleOverlay(bootstrap.os, name="posix"))
     monkeypatch.delenv("DAUBED_BOOTSTRAP_RELAUNCHED", raising=False)
-    monkeypatch.setattr(bootstrap.sys, "platform", "linux")
+    monkeypatch.setattr(bootstrap, "sys", _ModuleOverlay(bootstrap.sys, platform="linux"))
     monkeypatch.setattr(bootstrap.shutil, "which", lambda exe: f"/usr/bin/{exe}")
     monkeypatch.setattr(bootstrap.subprocess, "Popen", _DiesImmediately)
     monkeypatch.setattr(bootstrap.time, "sleep", lambda _seconds: None)

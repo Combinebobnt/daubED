@@ -65,6 +65,11 @@ jobs:
     name: other-os (${{ matrix.runner }})
     runs-on: ${{ matrix.runner }}
     timeout-minutes: ${{ matrix.timeout }}
+    # A native crash costs one worker, which xdist replaces and reports as a
+    # failed test; its default cap (four replacements per worker) would end an evidence
+    # run before its summary, so the cap is lifted here only.
+    env:
+      PYTEST_ADDOPTS: --max-worker-restart=200
     steps:
       - uses: actions/checkout@v5
         with:
