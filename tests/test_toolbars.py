@@ -1191,6 +1191,23 @@ def _strip_faces(tool) -> list:
     return [face for face, _popup in strip_items(tool.options_schema())]
 
 
+def _strip_widths(strip) -> str:
+    """The strip's width against what its layout asks for, and each shown
+    item's width, so a fold on another platform says which item grew."""
+    from PyQt5.QtWidgets import QLabel
+
+    layout = strip.layout()
+    shown = []
+    for index in range(layout.count()):
+        widget = layout.itemAt(index).widget()
+        if widget is not None and widget.isVisibleTo(strip):
+            text = widget.text() if hasattr(widget, "text") else ""
+            label = widget.findChild(QLabel)
+            text = text or (label.text() if label is not None else "")
+            shown.append(f"{type(widget).__name__}{f' {text!r}' if text else ''} {widget.width()}")
+    return f"strip {strip.width()}, layout asks {layout.sizeHint().width()}: " + ", ".join(shown)
+
+
 def _shown_options(window, qapp, name) -> list[str]:
     window.select_tool(name)
     strip = window.options_strip
@@ -1274,7 +1291,7 @@ def test_every_option_shows_at_the_default_window_but_the_declared_tails(
             assert shown == schema, name
             assert folded_window.options_strip.finish_button.isVisibleTo(
                 folded_window.options_strip
-            ), name
+            ), f"{name}: {_strip_widths(folded_window.options_strip)}"
 
 
 def test_finish_shows_at_the_default_window_for_every_live_tool(folded_window, qapp):

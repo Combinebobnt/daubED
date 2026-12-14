@@ -36,7 +36,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 # Windows' offscreen platform finds no fonts by itself (it reads them from
 # QT_QPA_FONTDIR), and with none every label measures as empty text; it also
-# appears to report 100 DPI where the caps the suite pins were measured at 96.
+# reports 100 DPI where the caps the suite pins were measured at 96.
 # A value already set (CI points at the font the Linux gate uses) wins.
 if sys.platform == "win32":
     os.environ.setdefault(

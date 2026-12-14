@@ -168,8 +168,9 @@ every command's current key, filterable by name or key.
 
 - **Linux:** developed and tested on Debian 12 with Python 3.11. It has also
   been started on a Wayland desktop from the launcher.
-- **Windows:** not run yet. A smoke test is planned; until it passes, treat
-  `LAUNCH_daubED_Windows.bat` as untested.
+- **Windows:** the test suite runs on Windows Server 2025 in CI, but the
+  program has not been run on a Windows desktop yet. Until it has,
+  treat `LAUNCH_daubED_Windows.bat` as untested.
 - **macOS:** never run.
 
 Reports from Windows or macOS are welcome, even ones that only say what
