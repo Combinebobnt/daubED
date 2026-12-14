@@ -1,0 +1,31 @@
+name: Lint and test suite
+description: >
+  Runs ruff, then the test suite as pytest.ini configures it (parallel, four
+  workers at most, Qt's offscreen platform, so no display is needed). Assumes
+  install-deps already ran, and qt-linux-libs on Linux.
+inputs:
+  lint:
+    description: >
+      Whether to run ruff, first and as the suite's tests/test_lint.py. The
+      bundle build passes 'false': linting is the test workflow's job, and a
+      style finding is no reason to hold back a build whose tests pass.
+    default: 'true'
+runs:
+  using: composite
+  steps:
+    - name: Lint
+      if: inputs.lint == 'true'
+      shell: bash
+      run: python -m ruff check .
+
+    # Runs after a failed lint too, so one run reports both; the job still
+    # fails on either. Unpiped, so the random-order seed printed at the top
+    # stays in the log: it is the only way to replay a failure that depends on
+    # test order. The durations show which tests a slow runner brings near the
+    # per-test ceiling in pytest.ini.
+    - name: Test suite
+      if: ${{ !cancelled() }}
+      shell: bash
+      env:
+        DAUBED_NO_LINT_TEST: ${{ inputs.lint != 'true' && '1' || '' }}
+      run: python -m pytest --durations=30

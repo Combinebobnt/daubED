@@ -1,0 +1,36 @@
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+.ruff_cache/
+.hypothesis/
+
+# pytest-cov's data file. Coverage is an occasional diagnostic here rather than
+# part of the gate, so its output is scratch. See requirements-dev.txt.
+.coverage
+.coverage.*
+htmlcov/
+
+# Claude Code harness state, not project source
+.claude/
+.mcp.json
+
+# Test scratch output, generated corpus reports, and build artifacts: the
+# PyInstaller work directory and staged AppDir land in build/, and the frozen
+# bundle plus the AppImage land in dist/. packaging/collect_release.sh
+# gathers the files a release offers into release/
+build/
+dist/
+/release/
+
+# bootstrap.py's fallback error log (no tkinter, no tty, terminal-relaunch
+# also failed), written next to it, not source
+bootstrap_log.txt
+
+# Private maintainer-only planning docs, own git repo, not this one's
+/maintainer/
+
+# The user's own addons, which the loader reads and this repo never ships.
+# Named because a developer testing the loader creates this directory, and a
+# throwaway addon in it is otherwise one careless stage from the tree.
+/addons/

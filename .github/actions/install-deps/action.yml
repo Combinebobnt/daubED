@@ -1,0 +1,12 @@
+name: Install pinned dependencies
+description: >
+  Installs requirements.txt and requirements-dev.txt at the versions
+  constraints.txt pins, into the interpreter actions/setup-python provided.
+  No virtual environment: the reason the project asks for one locally is
+  version drift, which the constraints file answers here.
+runs:
+  using: composite
+  steps:
+    - name: Install dependencies
+      shell: bash
+      run: python -m pip install -c constraints.txt -r requirements.txt -r requirements-dev.txt

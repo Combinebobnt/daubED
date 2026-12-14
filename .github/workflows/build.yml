@@ -1,0 +1,73 @@
+name: build
+# Builds the Linux bundles. Dispatched by hand it stops at the uploaded
+# artifact; on a v* tag it also opens a draft release with the bundles
+# attached. A draft only: publishing it is the maintainer's step, after the
+# downloaded files have been checked.
+on:
+  workflow_dispatch:
+  push:
+    tags: ['v*']
+permissions:
+  contents: read
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  build:
+    uses: ./.github/workflows/build-leg.yml
+    with:
+      runner: ubuntu-22.04
+      label: linux-x86_64
+
+  # The only job with a write token, and it runs no third-party action: the
+  # release is made with the runner's own gh command.
+  release:
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-22.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    env:
+      TAG: ${{ github.ref_name }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.11'
+
+      - name: Check the tag against the version and the changelog
+        run: python tools/check_release_tag.py "$TAG"
+
+      - uses: actions/download-artifact@v7
+        with:
+          path: artifacts
+          merge-multiple: true
+
+      - name: Write the release notes
+        run: python tools/release_notes.py "$TAG" > notes.md
+
+      # The write token reaches the two gh steps only, not the Python ones.
+      # A second draft under the same tag would be created without complaint,
+      # so a re-run stops here instead: delete the old draft first.
+      - name: Stop if the tag already has a release, draft or published
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          gh release list --limit 1000 --json tagName --jq '.[].tagName' > existing-tags.txt
+          if grep -qxF -e "$TAG" existing-tags.txt; then
+            echo "A release for $TAG already exists. Delete it, then run this again." >&2
+            exit 1
+          fi
+
+      - name: Open the draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: >
+          gh release create "$TAG" --draft --verify-tag
+          --title "daubED $TAG" --notes-file notes.md artifacts/*

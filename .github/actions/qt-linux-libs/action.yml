@@ -1,0 +1,20 @@
+name: Qt system libraries (Linux)
+description: >
+  Installs what the Qt xcb platform plugin loads at run time, xvfb for the one
+  step that runs a frozen build under a real X server, and the DejaVu fonts
+  the text tests look for. Linux runners only; run after actions/checkout.
+runs:
+  using: composite
+  steps:
+    - name: Install Qt system libraries, xvfb and fonts
+      shell: bash
+      # The xcb plugin fails with "found but could not be loaded", not with a
+      # missing-file error, when one of these is absent, and the hosted image
+      # does not ship them all. The suite itself runs on Qt's offscreen
+      # platform and needs none of the xcb ones; the frozen smoke test does.
+      run: >
+        sudo apt-get update && sudo apt-get install -y
+        libegl1 libgl1 libxkbcommon-x11-0 xvfb fonts-dejavu-core
+        libxcb-cursor0 libxcb-icccm4 libxcb-image0 libxcb-keysyms1
+        libxcb-randr0 libxcb-render-util0 libxcb-shape0 libxcb-xinerama0
+        libxcb-xkb1

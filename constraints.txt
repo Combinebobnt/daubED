@@ -1,0 +1,55 @@
+# Exact versions for hosted CI and for the container that builds the release
+# bundles: `pip install -c constraints.txt -r requirements.txt ...`. This is a
+# constraints file, so it installs nothing by itself, and neither bootstrap.py
+# nor a hand-made .venv reads it: a source launch keeps taking current wheels.
+#
+# It pins the whole dependency closure of requirements.txt,
+# requirements-dev.txt and packaging/requirements-build.txt, because three
+# things are keyed by version and stop or mislead when PyPI moves under them:
+# the checked-in notices a frozen build must match (the resvg_py crate notices
+# and the PyQt5-Qt5 supplement under packaging/notices/), the bundle layout
+# PyInstaller's pin exists for, and Pillow, whose behaviour differs enough
+# between versions to change a test result. tests/test_constraints.py holds
+# the guards: every requirement has a pin here, and the pins agree with the
+# notices and with requirements-build.txt.
+#
+# To move a version: upgrade it in the working .venv, run the suite, update
+# the line here from `pip freeze`, and for resvg_py or PyQt5-Qt5 regenerate
+# the notices in the same commit.
+#
+# Complete on Linux only. A package that only Windows or macOS installs
+# (pytest's colorama, for one) floats, and so do pip and setuptools, which the
+# interpreter supplies. PyQt5-Qt5 is left unpinned on Windows because 5.15.19
+# was published with no Windows wheel; no bundle is built there, so no notice
+# has to match.
+
+# requirements.txt
+numpy==2.4.6
+pillow==12.3.0
+PyQt5==5.15.11
+PyQt5-Qt5==5.15.19 ; sys_platform != "win32"
+PyQt5-sip==12.19.0
+resvg_py==0.5.0
+
+# requirements-dev.txt
+coverage==7.15.4
+execnet==2.1.2
+hypothesis==6.165.5
+iniconfig==2.3.0
+packaging==26.3
+pluggy==1.6.0
+Pygments==2.20.0
+pytest==9.1.1
+pytest-cov==7.1.0
+pytest-randomly==4.1.0
+# 2.5.0 was yanked from PyPI as an accidental breaking change.
+pytest-timeout==2.4.0
+pytest-xdist==3.8.0
+PyYAML==6.0.4
+ruff==0.16.3
+sortedcontainers==2.4.0
+
+# packaging/requirements-build.txt
+altgraph==0.17.5
+pyinstaller==6.22.2
+pyinstaller-hooks-contrib==2026.7

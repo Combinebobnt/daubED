@@ -1,0 +1,14 @@
+target-version = "py311"
+line-length = 100
+
+[lint]
+select = ["E", "F", "I"]
+
+[lint.per-file-ignores]
+# These import fixtures from another test module; naming one as a test
+# parameter reads to ruff as a redefinition.
+"tests/test_color_profile_import.py" = ["F811"]
+"tests/test_palette_memory.py" = ["F811"]
+"tests/test_strip_selection.py" = ["F811"]
+# Its palette tables are rows of 16 hex swatches; splitting a row changes the table's shape.
+"tests/test_stock_favourites.py" = ["E501"]

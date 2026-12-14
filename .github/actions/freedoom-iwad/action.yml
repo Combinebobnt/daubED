@@ -1,0 +1,40 @@
+name: Freedoom IWAD for the real-lump tests
+description: >
+  Fetches the Freedoom 0.13.0 release, checks it against pinned SHA-256
+  hashes and points DAUBED_DOOM_LUMPS at freedoom2.wad, its Doom II
+  replacement IWAD, so the suite's real-lump tests run: every sprite, patch and flat in it is decoded against
+  an independent reference decoder and round-tripped. Without the variable
+  those tests are not collected at all. Freedoom is the only file outside this
+  repo the tests read; the file is read, never written or
+  redistributed. Linux runners only; run before the suite action.
+runs:
+  using: composite
+  steps:
+    - uses: actions/cache@v5
+      id: cache
+      with:
+        path: ${{ runner.temp }}/freedoom
+        key: freedoom-0.13.0-v2
+
+    - name: Download and verify the release archive
+      if: steps.cache.outputs.cache-hit != 'true'
+      shell: bash
+      env:
+        ZIP_URL: https://github.com/freedoom/freedoom/releases/download/v0.13.0/freedoom-0.13.0.zip
+        # As published in the release's signed freedoom-0.13.0-CHECKSUM file.
+        ZIP_SHA256: 3f9b264f3e3ce503b4fb7f6bdcb1f419d93c7b546f4df3e874dd878db9688f59
+      run: |
+        mkdir -p "$RUNNER_TEMP/freedoom"
+        curl -fL --retry 3 -o "$RUNNER_TEMP/freedoom.zip" "$ZIP_URL"
+        echo "$ZIP_SHA256  $RUNNER_TEMP/freedoom.zip" | sha256sum -c -
+        unzip -j -o "$RUNNER_TEMP/freedoom.zip" freedoom-0.13.0/freedoom2.wad -d "$RUNNER_TEMP/freedoom"
+
+    # Checked on every run, a cache hit included: what the tests read is this
+    # exact file or the job stops.
+    - name: Verify the IWAD and point the suite at it
+      shell: bash
+      env:
+        WAD_SHA256: a8772e088847032510d97ba2312406a6998f21cbab44d4ff10696faa9c0ecd4b
+      run: |
+        echo "$WAD_SHA256  $RUNNER_TEMP/freedoom/freedoom2.wad" | sha256sum -c -
+        echo "DAUBED_DOOM_LUMPS=$RUNNER_TEMP/freedoom/freedoom2.wad" >> "$GITHUB_ENV"

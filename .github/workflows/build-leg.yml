@@ -1,0 +1,96 @@
+name: build-leg
+# One platform's build leg: test, freeze, verify, package, upload. Only Linux
+# has a leg today. It stays a reusable workflow so that a second platform is a
+# matrix row in build.yml plus steps guarded by runner.os here.
+on:
+  workflow_call:
+    inputs:
+      runner:
+        type: string
+        required: true
+      label:
+        description: Names the artifact and the release files, as in linux-x86_64.
+        type: string
+        required: true
+permissions:
+  contents: read
+jobs:
+  leg:
+    runs-on: ${{ inputs.runner }}
+    timeout-minutes: 150
+    env:
+      LABEL: ${{ inputs.label }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.11'
+          cache: pip
+          cache-dependency-path: constraints.txt
+
+      - name: Compute version
+        shell: bash
+        run: echo "VERSION=$(python -c 'import daubed; print(daubed.__version__)')" >> "$GITHUB_ENV"
+
+      # Before any test or build minutes are spent, so a mistyped or premature
+      # tag fails at once. The tag reaches the script through the environment,
+      # never pasted into the command line.
+      - name: Check the tag against the version and the changelog (tag push only)
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          TAG: ${{ github.ref_name }}
+        run: python tools/check_release_tag.py "$TAG"
+
+      - uses: ./.github/actions/qt-linux-libs
+        if: runner.os == 'Linux'
+
+      - uses: ./.github/actions/install-deps
+
+      - uses: ./.github/actions/freedoom-iwad
+        if: runner.os == 'Linux'
+
+      # A bundle is never built from a tree whose public suite is red. Tests
+      # only: ruff (the Lint step and tests/test_lint.py) runs in the test
+      # workflow, not here.
+      - uses: ./.github/actions/suite
+        with:
+          lint: 'false'
+
+      # An explicit container run, not a job-level `container:`, so checkout,
+      # the suite, the checks below and the upload stay on the runner host.
+      # The freeze needs Debian: the host libraries' licence texts come from
+      # the build system's package database, and setup-python's interpreter
+      # belongs to no package. The pip cache does not reach inside.
+      - name: Freeze the bundle and build the AppImage in the Debian 12 container
+        if: runner.os == 'Linux'
+        env:
+          CONTAINER_RUNTIME: docker
+        run: bash packaging/build_linux_container.sh
+
+      # Built against Debian 12's glibc, run on Ubuntu 22.04's older one: the
+      # floor README promises, tested rather than read off a symbol scan. The
+      # licence verifiers already ran in the container, beside the environment
+      # the bundle was built from, which they need.
+      - name: Run the frozen build on the runner host
+        if: runner.os == 'Linux'
+        run: |
+          dist/daubED/daubED --self-check
+          dist/daubED/daubED --smoke
+          xvfb-run -a env QT_QPA_PLATFORM=xcb dist/daubED/daubED --smoke
+          "dist/daubED-${VERSION}-x86_64.AppImage" --appimage-extract-and-run --self-check
+
+      - name: Collect the release files and check the final archives
+        if: runner.os == 'Linux'
+        run: bash packaging/collect_release.sh "$LABEL"
+
+      # One flat folder: download-artifact keeps each artifact's inner layout,
+      # and the release job attaches artifacts/* only.
+      - uses: actions/upload-artifact@v6
+        with:
+          name: daubED-${{ inputs.label }}
+          path: release/
+          if-no-files-found: error
+          retention-days: 14

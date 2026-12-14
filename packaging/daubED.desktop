@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=daubED
+GenericName=Image Editor
+Comment=Edit indexed and truecolour images without damaging the palette
+Exec=daubED %f
+Icon=daubED
+Categories=Graphics;
+Terminal=false
+StartupWMClass=daubED

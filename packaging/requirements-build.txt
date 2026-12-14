@@ -1,0 +1,11 @@
+# Build-only dependency for packaging/daubed.spec. Not needed to run daubED
+# from source, and kept separate from requirements-dev.txt so that a packaging
+# run installs this and nothing else.
+#
+#   .venv/bin/pip install -r packaging/requirements-build.txt
+#
+# Pinned rather than floating: a PyInstaller minor bump changes bundle layout
+# and hook behaviour, and both the spec's data destinations and
+# tools/verify_frozen_build.py's path expectations are written against this
+# exact version.
+pyinstaller==6.22.2

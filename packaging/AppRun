@@ -1,0 +1,10 @@
+#!/bin/sh
+# Committed without the executable bit; packaging/build_appimage.sh sets it
+# when it stages the AppDir.
+#
+# Deliberately does not set LD_LIBRARY_PATH. PyInstaller's bootloader already
+# arranges its own library search, and prepending the bundle's libraries
+# globally is how a host libGL or libstdc++ mismatch turns into a crash on
+# someone else's machine.
+HERE="$(dirname "$(readlink -f "$0")")"
+exec "$HERE/usr/bin/daubED/daubED" "$@"

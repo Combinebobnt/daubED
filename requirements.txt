@@ -1,0 +1,7 @@
+# Runtime dependencies for daubed/. Installed automatically by bootstrap.py
+# (LAUNCH_DAUBED_*) on every launch: a plain launch should not pull in
+# pytest/ruff, which live in requirements-dev.txt instead.
+PyQt5
+numpy
+Pillow
+resvg_py

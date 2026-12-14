@@ -1,0 +1,62 @@
+# Dependencies for maintaining this repo, NOT installed by the launcher.
+#
+# pytest runs the suite in tests/. ruff backs the lint check (ruff.toml).
+# Neither is packaged for Debian 12 (bookworm) as `ruff` under apt, so both
+# are installed into the project-local .venv by hand:
+#   python3 -m venv .venv && .venv/bin/pip install -r requirements.txt -r requirements-dev.txt
+pytest
+ruff
+hypothesis
+
+# pytest-randomly shuffles test order every run and prints the seed. Not a
+# nicety: this suite has already shipped one order-dependent test, where
+# `test_the_window_still_fits_inside_its_own_default_size` passed only because
+# `test_chrome_density.py` sorts earlier alphabetically and calls
+# `apply_theme()` on the *session-wide* QApplication, taking a point off the
+# font and 36px off the window. Run the file alone and it failed. Three
+# modules mutate that shared QApplication, so the surface is real.
+#
+# **This one changes default behaviour the moment it is installed.** Use
+# `-p no:randomly` for a fixed order, or `--randomly-seed=N` to replay a
+# specific failure. The seed is printed at the top of every run.
+pytest-randomly
+
+# pytest-cov, for occasional coverage diagnosis rather than the gate. The
+# precedent is `daubed/app.py`, which had *zero* coverage and hid a
+# modal-before-ready-file ordering bug that hung the launcher's splash screen
+# forever; a coverage report would have shown the hole before the bug did.
+# The corpus legs no longer dominate the run (see the xdist note below), so
+# they stay in, and the codec coverage they bring with them:
+#   .venv/bin/python -m pytest --cov=daubed --cov-report=term-missing:skip-covered
+pytest-cov
+
+# pytest-timeout backs the `timeout` setting in pytest.ini. The ceiling is
+# deliberately generous. See there for why a tight one would become the
+# failure itself.
+pytest-timeout
+
+# pytest-xdist runs every run in parallel: pytest.ini's addopts carry
+# `-n auto --maxprocesses 4 --dist worksteal`, so without it installed a bare
+# run fails on the unknown `-n`. Pass `-n 0` for `pdb`/`-s`, which xdist
+# swallows, and `--maxprocesses 8` for more workers (a bare `-n 8` stays 4).
+# The cap is low on purpose: the suite shares the machine with other work,
+# and a slower gate is the accepted price. Measured 2026-09-29
+# on 32 cores: 326s at 4 workers, 211s at 8, 162s at 16 (the slowest leg
+# alone is 147s, so past 16 buys nothing).
+# **`--dist worksteal`, never `load`.** Measured 2026-09-27 on a
+# 32-core machine: 1023s serial, 965s under `load`, **238s under `worksteal`**.
+# Eleven `test_png_corpus.py` legs (57s to 147s each) are ~840s of the total
+# and sit adjacent in collection order; `load` hands out big consecutive
+# chunks, so they all landed on one worker. `worksteal` rebalances when a
+# worker idles. The floor is the slowest single leg, so more workers barely
+# help. (Rejected on 2026-08-16, when two legs were 160s of a 179s suite.)
+# Since 2026-12-13 the legs run over the generated corpus: twelve of them,
+# 13s to 49s each and ~305s together, measured at 4 workers on a loaded
+# machine (load average 19). They no longer set the floor, but adjacent long
+# tests still favour `worksteal`.
+pytest-xdist
+
+# PyYAML parses the hosted workflow files for tests/test_ci_workflows.py,
+# which checks what no local run can: token permissions, that every script a
+# step names exists, and that only GitHub's own actions are used.
+PyYAML
