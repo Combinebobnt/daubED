@@ -18,8 +18,11 @@ from daubed.core.geometry import Point, Size
 from daubed.core.layer import Layer, PixelKind
 from daubed.core.palette import Palette
 from daubed.io import formats
+from tests import codec_probes
 
-HAVE_IMAGEMAGICK = bool(shutil.which("identify") and shutil.which("convert"))
+#: ImageMagick's own `convert`, never Windows' volume converter of that name.
+CONVERT = codec_probes.imagemagick_convert()
+HAVE_IMAGEMAGICK = bool(shutil.which("identify") and CONVERT)
 
 if HAVE_IMAGEMAGICK:
 
@@ -34,7 +37,7 @@ if HAVE_IMAGEMAGICK:
 
     def _raw_rgba(path, height, width) -> np.ndarray:
         out = subprocess.run(
-            ["convert", str(path), "-depth", "8", "rgba:-"],
+            [CONVERT, str(path), "-depth", "8", "rgba:-"],
             capture_output=True,
             timeout=60,
             check=True,

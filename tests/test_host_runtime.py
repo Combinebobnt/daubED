@@ -3,6 +3,10 @@ system, filtered out of the spec's TOC and checked absent from the bundle."""
 
 from __future__ import annotations
 
+import sys
+
+import pytest
+
 import tools.verify_frozen_build as vfb
 from tools.host_runtime import HOST_PROVIDED, bundled_host_provided, without_host_provided
 from tools.verify_appdir import host_runtime_errors
@@ -18,6 +22,7 @@ def test_the_filter_drops_each_host_library_by_file_name_and_keeps_the_rest():
     assert without_host_provided(dropped[:1] + kept + dropped[1:]) == kept
 
 
+@pytest.mark.skipif(sys.platform != "linux", reason="checks a Linux bundle's soname layout")
 def test_the_bundle_checks_name_each_host_library_found_and_pass_without_any(tmp_path, capsys):
     contents = tmp_path / "daubED" / vfb.CONTENTS_DIR
     (contents / "PyQt5").mkdir(parents=True)

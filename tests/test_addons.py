@@ -29,6 +29,7 @@ from daubed.hooks import WINDOW_HOOKS
 from daubed.ops import OPERATION_REGISTRY
 from daubed.tools import TOOL_REGISTRY
 from daubed.ui import diagnostics
+from tests.platform_env import DATA_VAR, HOME_VAR, under_tilde
 
 
 @pytest.fixture
@@ -154,7 +155,7 @@ def test_a_frozen_build_looks_in_the_per_user_data_directory(monkeypatch, tmp_pa
     would be a directory the user cannot put a file in. This is the assertion
     the frozen build's own self-check mirrors."""
     monkeypatch.setattr(sys, "frozen", True, raising=False)
-    root = addons.addon_root({"XDG_DATA_HOME": str(tmp_path)})
+    root = addons.addon_root({DATA_VAR: str(tmp_path)})
     assert root == tmp_path / "daubED" / "addons"
     assert not root.exists()
 
@@ -162,15 +163,16 @@ def test_a_frozen_build_looks_in_the_per_user_data_directory(monkeypatch, tmp_pa
 def test_the_addon_path_still_beats_the_frozen_default(monkeypatch, tmp_path):
     monkeypatch.setattr(sys, "frozen", True, raising=False)
     chosen = addons.addon_root(
-        {addons.ENV_ADDON_PATH: str(tmp_path), "XDG_DATA_HOME": "/nowhere"}
+        {addons.ENV_ADDON_PATH: str(tmp_path), DATA_VAR: "/nowhere"}
     )
     assert chosen == tmp_path
 
 
 def test_a_source_run_is_unaffected_by_the_data_directory(tmp_path):
-    """`XDG_DATA_HOME` is set on most desktops, so the source-tree branch has
-    to ignore it rather than merely not consult it by accident."""
-    root = addons.addon_root({"XDG_DATA_HOME": str(tmp_path)})
+    """`XDG_DATA_HOME` is set on most desktops (`LOCALAPPDATA` on every
+    Windows one), so the source-tree branch has to ignore it rather than merely
+    not consult it by accident."""
+    root = addons.addon_root({DATA_VAR: str(tmp_path)})
     assert root == Path(addons.__file__).resolve().parent.parent / "addons"
 
 
@@ -851,19 +853,19 @@ def test_diagnostics_scrubs_the_home_path_from_a_json_failures_report(
     """A `.json` failure carries no traceback frame naming its own file (it
     is data being read, not code being executed), so the leak this asserts
     against is the search root, not the addon's own path. Checked against
-    `"~/addons"` as well as the negative, the same way the `.py` version of
+    the scrubbed `~/addons` as well as the negative, the same way the `.py` version of
     this test is, so a scrub function that stopped replacing anything would
     not pass this vacuously.
     """
     write(addon_dir, "broken.json", "{not valid json")
     load()
 
-    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv(HOME_VAR, str(tmp_path))
     text = diagnostics.diagnostics_text("0.0.0")
 
     assert "broken.json" in text
     assert str(tmp_path) not in text
-    assert "~/addons" in text
+    assert under_tilde("addons") in text
 
 
 # ----------------------------------------------------------------------
@@ -910,13 +912,13 @@ def test_diagnostics_scrubs_the_home_path_from_the_addon_section(
     write(addon_dir, "broken.py", "raise RuntimeError('kaboom-marker-9134')\n")
     load()
 
-    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv(HOME_VAR, str(tmp_path))
     assert Path.home() == tmp_path
     text = diagnostics.diagnostics_text("0.0.0")
 
     assert "kaboom-marker-9134" in text
     assert str(tmp_path) not in text
-    assert "~/addons" in text
+    assert under_tilde("addons") in text
 
 
 def test_a_failing_addons_traceback_names_the_line_that_raised(addon_dir):

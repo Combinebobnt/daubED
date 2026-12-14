@@ -21,6 +21,21 @@ ask_macro_replace = prompts.ask_macro_replace
 show_macro_title_taken = prompts.show_macro_title_taken
 ask_zoom_level = prompts.ask_zoom_level
 
+#: The test shows a real `QMessageBox`, which Qt's offscreen platform cannot
+#: do on Windows without crashing, so `conftest.py` deselects it there.
+SHOWS_A_BOX = pytest.mark.real_message_box
+
+
+def _shown(*cases):
+    """Parametrize cases, each marked `SHOWS_A_BOX` but `unanswered`, the one
+    case that returns before the box is shown."""
+    marked = []
+    for case in cases:
+        values = case if isinstance(case, tuple) else (case,)
+        shown = values[0] != "unanswered"
+        marked.append(pytest.param(*values, marks=SHOWS_A_BOX) if shown else case)
+    return marked
+
 
 @pytest.mark.parametrize(
     "button, expected",
@@ -344,6 +359,7 @@ def test_the_suite_wide_save_all_recorder_stands_in_for_the_real_prompt(
     assert save_all_prompt.item_lists == [[("a.png", False)]]
 
 
+@SHOWS_A_BOX
 def test_dismissing_the_real_save_all_dialog_writes_nothing(qapp):
     """The genuine dialog, dismissed with Escape: whatever Qt hands back for
     that, it is not Save All, so the answer is no."""
@@ -380,6 +396,7 @@ def test_the_suite_wide_zoom_level_recorder_stands_in_for_the_real_prompt(
     assert zoom_level_prompt.asked == [(["100%", "200%"], 1)]
 
 
+@SHOWS_A_BOX
 def test_dismissing_the_real_dialog_cancels(qapp):
     """The genuine `QMessageBox.question`, dismissed with Escape.
 
@@ -495,7 +512,7 @@ def _answer_favourite_prompt(monkeypatch, answer, affirmative=None) -> dict:
 
 
 @pytest.mark.parametrize("which", FAVOURITE_PROMPTS)
-@pytest.mark.parametrize("answer", ["return", "escape", "close", "unanswered"])
+@pytest.mark.parametrize("answer", _shown("return", "escape", "close", "unanswered"))
 def test_every_favourites_question_but_its_affirmative_answers_no(
     qapp, monkeypatch, which, answer
 ):
@@ -510,6 +527,7 @@ def test_every_favourites_question_but_its_affirmative_answers_no(
         assert seen["clicked"] is not None, "the box was dismissed without a button"
 
 
+@SHOWS_A_BOX
 @pytest.mark.parametrize("which", FAVOURITE_PROMPTS)
 def test_every_favourites_question_answers_yes_to_its_affirmative(
     qapp, monkeypatch, which
@@ -681,8 +699,8 @@ def test_the_macro_title_prompt_prefills_and_takes_the_default_for_a_blank_ok(
 
 @pytest.mark.parametrize(
     "answer, expected",
-    [("Replace", "replace"), ("Choose Another Name", "rename"), ("Cancel", None),
-     ("return", "rename"), ("escape", None), ("unanswered", None)],
+    _shown(("Replace", "replace"), ("Choose Another Name", "rename"), ("Cancel", None),
+           ("return", "rename"), ("escape", None), ("unanswered", None)),
 )
 def test_the_macro_replace_prompt_buttons_default_and_dismissal(
     qapp, monkeypatch, answer, expected
@@ -737,7 +755,7 @@ def test_the_macro_title_taken_box_is_ok_only(qapp, monkeypatch):
 
 @pytest.mark.parametrize(
     "answer, expected",
-    [
+    _shown(
         ("all", "all"),
         ("one", "one"),
         ("cancel", None),
@@ -745,7 +763,7 @@ def test_the_macro_title_taken_box_is_ok_only(qapp, monkeypatch):
         ("escape", None),
         ("close", None),
         ("unanswered", None),
-    ],
+    ),
 )
 def test_selection_run_prompt_buttons_default_and_dismissal(qapp, monkeypatch, answer, expected):
     from PyQt5.QtCore import Qt
@@ -862,7 +880,7 @@ confirm_quit_many = prompts.confirm_quit_many
 
 @pytest.mark.parametrize(
     "answer, expected",
-    [
+    _shown(
         ("Save All", prompts.QuitChoice.SAVE_ALL),
         ("Discard All", prompts.QuitChoice.DISCARD_ALL),
         ("Review Each...", prompts.QuitChoice.REVIEW),
@@ -870,7 +888,7 @@ confirm_quit_many = prompts.confirm_quit_many
         ("escape", prompts.QuitChoice.CANCEL),
         ("close", prompts.QuitChoice.CANCEL),
         ("unanswered", prompts.QuitChoice.CANCEL),
-    ],
+    ),
 )
 def test_the_quit_question_maps_only_its_named_buttons(qapp, monkeypatch, answer, expected):
     """Return lands on Save All; every way out that is not a named button
@@ -911,6 +929,7 @@ def test_the_suite_wide_quit_recorder_stands_in_for_both_real_prompts(quit_many_
     assert quit_many_prompt.confirm_counts == [2]
 
 
+@SHOWS_A_BOX
 def test_enter_on_the_run_addon_question_answers_no(qapp):
     """Regression: the stay-on-top flags once cleared No's default, so Enter ran the code."""
     from PyQt5.QtCore import Qt

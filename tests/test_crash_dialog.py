@@ -23,12 +23,13 @@ import time
 from pathlib import Path
 
 import pytest
-from PyQt5.QtCore import QTimer
+from PyQt5.QtCore import QDir, QTimer
 from PyQt5.QtWidgets import QApplication, QPushButton
 
 from daubed import app as app_module
 from daubed import crash_report
 from daubed.ui.crash_dialog import CrashDialog
+from tests import isolated_child
 from tests.test_app import CONFIRM_SOURCE, ROOT, STARTUP_TIMEOUT, run_app
 
 # ----------------------------------------------------------------------
@@ -108,7 +109,10 @@ def test_open_containing_folder_asks_for_the_dump_directory_not_the_file(
 
     _crash_button(dialog, "Open Containing Folder").click()
 
-    assert [url.toLocalFile() for url in opened] == [str(dump.parent)]
+    # Qt's local-file form uses `/` on every OS, which Windows accepts.
+    assert [url.toLocalFile() for url in opened] == [
+        QDir.fromNativeSeparators(str(dump.parent))
+    ]
     dialog.deleteLater()
 
 
@@ -559,10 +563,11 @@ def _addon_env(tmp_path, source: str, name: str) -> dict:
         "DAUBED_NO_ADDONS": "",
         "DAUBED_ADDON_PATH": str(root),
     }
+    seed_env = dict(os.environ, QT_QPA_PLATFORM="offscreen", **env)
     seeded = subprocess.run(
-        [sys.executable, "-c", CONFIRM_SOURCE, str(addon)],
+        isolated_child.python_argv(seed_env, "-c", CONFIRM_SOURCE, str(addon)),
         cwd=str(ROOT),
-        env=dict(os.environ, QT_QPA_PLATFORM="offscreen", **env),
+        env=seed_env,
         capture_output=True,
         text=True,
     )
@@ -602,10 +607,11 @@ def test_a_real_dump_names_no_user_even_from_a_path_outside_home(tmp_path):
         "DAUBED_NO_ADDONS": "",
         "DAUBED_ADDON_PATH": str(root),
     }
+    seed_env = dict(os.environ, QT_QPA_PLATFORM="offscreen", **env)
     seeded = subprocess.run(
-        [sys.executable, "-c", CONFIRM_SOURCE, str(addon)],
+        isolated_child.python_argv(seed_env, "-c", CONFIRM_SOURCE, str(addon)),
         cwd=str(ROOT),
-        env=dict(os.environ, QT_QPA_PLATFORM="offscreen", **env),
+        env=seed_env,
         capture_output=True,
         text=True,
     )
@@ -702,24 +708,31 @@ def test_a_real_segfault_is_caught_and_surfaces_on_the_next_launch(tmp_path):
     crashes = tmp_path / "crashes"
     env = _addon_env(tmp_path, SEGFAULTING_ADDON, "segfaulter")
     ready = tmp_path / "ready-segv"
+    child_env = dict(
+        os.environ,
+        QT_QPA_PLATFORM="offscreen",
+        DAUBED_READY_FILE=str(ready),
+        DAUBED_CRASH_DIR=str(crashes),
+        DAUBED_TEST_FILE_OPEN_QUEUE="",
+        **env,
+    )
     process = subprocess.Popen(
-        [sys.executable, "-m", "daubed.app"],
+        isolated_child.python_argv(child_env, "-m", "daubed.app"),
         cwd=str(ROOT),
-        env=dict(
-            os.environ,
-            QT_QPA_PLATFORM="offscreen",
-            DAUBED_READY_FILE=str(ready),
-            DAUBED_CRASH_DIR=str(crashes),
-            DAUBED_TEST_FILE_OPEN_QUEUE="",
-            **env,
-        ),
+        env=child_env,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         text=True,
     )
     _, stderr = process.communicate(timeout=STARTUP_TIMEOUT)
 
-    assert process.returncode == -11, f"expected SIGSEGV, got {process.returncode}"
+    # Windows has no signal deaths: faulthandler's `_sigsegv` raises SIGSEGV
+    # again once its handler has run, and the C runtime's default action for
+    # a raised signal is `_exit(3)`. The log line below tells it from abort().
+    expected = 3 if sys.platform == "win32" else -11
+    assert process.returncode == expected, (
+        f"expected SIGSEGV ({expected}), got {process.returncode}\nstderr:\n{stderr}"
+    )
     log_text = (crashes / "faulthandler.log").read_text()
     assert "Segmentation fault" in log_text
 

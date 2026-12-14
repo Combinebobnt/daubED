@@ -34,6 +34,16 @@ import sys
 # Before any PyQt5 import anywhere. See the module docstring.
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
+# Windows' offscreen platform finds no fonts by itself (it reads them from
+# QT_QPA_FONTDIR), and with none every label measures as empty text; it also
+# appears to report 100 DPI where the caps the suite pins were measured at 96.
+# A value already set (CI points at the font the Linux gate uses) wins.
+if sys.platform == "win32":
+    os.environ.setdefault(
+        "QT_QPA_FONTDIR", os.path.join(os.environ.get("WINDIR", r"C:\Windows"), "Fonts")
+    )
+    os.environ.setdefault("QT_FONT_DPI", "96")
+
 # The suite shares the machine, so each xdist worker gets one BLAS thread;
 # OpenBLAS reads this once at load, and xdist workers inherit it from here.
 for _blas_threads in ("OPENBLAS_NUM_THREADS", "OMP_NUM_THREADS", "MKL_NUM_THREADS"):
@@ -57,6 +67,27 @@ _band_pool._MAX_WORKERS = TEST_BAND_MAX_WORKERS
 #: The resize band pool's cap under test, for the same reason.
 TEST_RESIZE_MAX_WORKERS = 2
 _bands._MAX_WORKERS = TEST_RESIZE_MAX_WORKERS
+
+#: Marks a test that shows a real QMessageBox. Qt 5.15.2, the last Qt the
+#: Windows wheels ship, crashes the process doing that under the offscreen
+#: platform, so those tests are deselected there (not skipped: dozens of skips
+#: would bury the ones with reasons of their own). Every one runs on Linux.
+REAL_MESSAGE_BOX = "real_message_box"
+
+
+def message_boxes_crash_here() -> bool:
+    return sys.platform == "win32" and os.environ.get("QT_QPA_PLATFORM") == "offscreen"
+
+
+def pytest_collection_modifyitems(config, items):
+    if not message_boxes_crash_here():
+        return
+    kept = [item for item in items if item.get_closest_marker(REAL_MESSAGE_BOX) is None]
+    if len(kept) != len(items):
+        config.hook.pytest_deselected(
+            items=[item for item in items if item.get_closest_marker(REAL_MESSAGE_BOX)]
+        )
+        items[:] = kept
 
 
 class _DiscardRecorder:
@@ -1256,10 +1287,16 @@ def qapp(tmp_path_factory):
     every environment this runs in, and because process-global static state
     shared across a session is exactly how one test's saved layout leaks into
     the next.
+
+    On Windows the default format is made the ini one so the redirect catches
+    anything there too: the native format is the registry, which no path
+    reaches. Elsewhere it stays native, the `.conf` file users have.
     """
     from PyQt5.QtCore import QSettings, Qt
     from PyQt5.QtWidgets import QApplication
 
+    if sys.platform == "win32":
+        QSettings.setDefaultFormat(QSettings.IniFormat)
     QSettings.setPath(
         QSettings.IniFormat,
         QSettings.UserScope,

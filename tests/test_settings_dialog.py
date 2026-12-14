@@ -10,6 +10,7 @@ would show it.
 from __future__ import annotations
 
 import json
+import sys
 
 import numpy as np
 import pytest
@@ -59,6 +60,13 @@ from daubed.ui.theme import apply_theme
 from tests.qt_teardown import dispose
 
 BRUSH_SIZE_DEFAULT = BrushTool().option("size")
+
+#: A file name fragment HTML would misread, and its escaped form. Windows file
+#: names cannot hold `<b>`, so there it is `&`, which still needs escaping.
+if sys.platform == "win32":
+    MARKUP_NAME, MARKUP_NAME_ESCAPED = "a&b", "a&amp;b"
+else:
+    MARKUP_NAME, MARKUP_NAME_ESCAPED = "<b>", "&lt;b&gt;"
 
 
 def _indexed_document() -> Document:
@@ -4148,12 +4156,16 @@ def test_the_summary_is_plain_text_and_caps_its_lists(window, tmp_path):
     keys.update({"file-new": "Ctrl+Alt+F9", "file-open": "Ctrl+Alt+F10"})
     keys.update({"file-save": "Ctrl+Alt+F11", "file-close": "Ctrl+Alt+F12"})
     plan = _summary_plan(
-        window, tmp_path, name="<b>bold.json", preferences=unknown, bindings={"keys": keys}
+        window,
+        tmp_path,
+        name=f"{MARKUP_NAME}bold.json",
+        preferences=unknown,
+        bindings={"keys": keys},
     )
     summary = SettingsImportDialog(window, plan)
     try:
         assert summary.heading.textFormat() == Qt.PlainText
-        assert "<b>bold.json" in summary.heading.text()
+        assert f"{MARKUP_NAME}bold.json" in summary.heading.text()
         details = summary.details.toPlainText()
         assert f"... and {30 - MAX_THEME_LINES} more" in details
         assert f"... and {len(keys) - MAX_THEME_LINES} more" in details
@@ -4449,11 +4461,11 @@ def test_the_folder_note_counts_bad_files_and_escapes_what_they_said(window, the
     assert SettingsDialog(window).theme_failures_note.isHidden()
 
     theme_dir.mkdir()
-    (theme_dir / "<b>bad.json").write_text("{", encoding="utf-8")
+    (theme_dir / f"{MARKUP_NAME}bad.json").write_text("{", encoding="utf-8")
     note = SettingsDialog(window).theme_failures_note
     assert not note.isHidden()
     assert "1 file" in note.text()
-    assert "&lt;b&gt;bad" in note.toolTip()
+    assert f"{MARKUP_NAME_ESCAPED}bad" in note.toolTip()
 
 
 def test_the_theme_message_boxes_never_read_a_files_text_as_rich_text(

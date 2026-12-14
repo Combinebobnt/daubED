@@ -157,7 +157,7 @@ if HAVE_IMAGEMAGICK_AVIF_READ:
 
     def _imagemagick_rgba(path, size: Size) -> np.ndarray:
         out = subprocess.run(
-            ["convert", str(path), "-depth", "8", "rgba:-"],
+            [codec_probes.imagemagick_convert(), str(path), "-depth", "8", "rgba:-"],
             capture_output=True,
             timeout=60,
             check=True,
@@ -200,7 +200,7 @@ if HAVE_IMAGEMAGICK_AVIF_WRITE:
         Image.fromarray(rgb, "RGB").save(source)
         path = tmp_path / "photo.avif"
         subprocess.run(
-            ["convert", str(source), "-quality", "90", str(path)],
+            [codec_probes.imagemagick_convert(), str(source), "-quality", "90", str(path)],
             capture_output=True,
             timeout=60,
             check=True,

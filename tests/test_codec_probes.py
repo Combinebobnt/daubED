@@ -8,6 +8,8 @@ from __future__ import annotations
 
 import shutil
 
+import pytest
+
 from tests import codec_probes as cp
 
 IM6_ROWS = """\
@@ -53,9 +55,28 @@ def test_the_encoder_parser_matches_whole_names_only():
 
 def test_an_installed_imagemagick_answers_the_probe():
     """PNG is built into every ImageMagick, so an installed `convert` the
-    probe cannot read means the probe broke, not the codec."""
-    if shutil.which("convert"):
+    probe cannot read means the probe broke, not the codec. Windows' own
+    `convert.exe` is the one `convert` that is rightly refused."""
+    found = shutil.which("convert")
+    if found and not cp.is_windows_own_program(found):
+        assert cp.imagemagick_convert() is not None
         assert cp.imagemagick_lists("PNG", "rw")
+
+
+@pytest.mark.parametrize(
+    "path, system_root, refused",
+    [
+        (r"C:\Windows\System32\convert.exe", r"C:\Windows", True),
+        (r"c:\windows\system32\CONVERT.EXE", r"C:\Windows", True),
+        (r"C:\Program Files\ImageMagick-7.1.1-Q16\convert.exe", r"C:\Windows", False),
+        (r"C:\Windows2\convert.exe", r"C:\Windows", False),
+        (r"C:\Program Files\ImageMagick\convert.exe", None, True),
+    ],
+    ids=["system", "case-blind", "imagemagick", "sibling-of-root", "unknown-root"],
+)
+def test_windows_own_convert_is_judged_by_its_resolved_path(path, system_root, refused):
+    """Never by running it: that `convert.exe` converts disk volumes."""
+    assert cp.is_under_windows_root(path, system_root) is refused
 
 
 def test_an_installed_ffmpeg_answers_the_probe():

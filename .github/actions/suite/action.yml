@@ -10,6 +10,11 @@ inputs:
       bundle build passes 'false': linting is the test workflow's job, and a
       style finding is no reason to hold back a build whose tests pass.
     default: 'true'
+  pytest-args:
+    description: >
+      Extra pytest arguments, split on whitespace (test paths, -k, and the
+      like), so a re-check can run part of the suite. Empty runs all of it.
+    default: ''
 runs:
   using: composite
   steps:
@@ -28,4 +33,9 @@ runs:
       shell: bash
       env:
         DAUBED_NO_LINT_TEST: ${{ inputs.lint != 'true' && '1' || '' }}
-      run: python -m pytest --durations=30
+        PYTEST_ARGS: ${{ inputs.pytest-args }}
+      # Unquoted on purpose: word splitting turns the input into arguments,
+      # and globbing is off so a pattern reaches pytest as typed.
+      run: |
+        set -f
+        python -m pytest --durations=30 $PYTEST_ARGS

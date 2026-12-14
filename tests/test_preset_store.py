@@ -134,8 +134,10 @@ def test_one_bad_file_among_good_ones_is_one_failure(preset_dir):
         (_file(values=[1]), "values"),
         (_file(values={"wrap": "false"}), "true or false"),
         (_file(values={"gradient": [[0, [0, 0, 0]]]}), "gradient"),
-        ('{"values": {"offset": ' + "9" * 5000 + "}}", "JSON"),
-        ("[" * 200000, "JSON"),
+        # Short ids: the id lands in `PYTEST_CURRENT_TEST`, and Windows caps an
+        # environment variable at 32,767 characters.
+        pytest.param('{"values": {"offset": ' + "9" * 5000 + "}}", "JSON", id="huge-number"),
+        pytest.param("[" * 200000, "JSON", id="deep-nesting"),
     ],
 )
 def test_each_malformed_shape_is_a_failure_with_its_reason(preset_dir, data, words):

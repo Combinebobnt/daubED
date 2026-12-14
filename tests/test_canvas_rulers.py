@@ -313,8 +313,9 @@ def test_major_ticks_land_on_the_drawn_pixel_boundaries_at_dpr_2(tmp_path):
     import json
     import os
     import subprocess
-    import sys
     from pathlib import Path
+
+    from tests import isolated_child
 
     # Not 2/3: at dpr 2 the scaled-down copy aliases one-pixel stripes into
     # four-device-pixel bands, so its colour changes stop marking boundaries.
@@ -328,7 +329,7 @@ def test_major_ticks_land_on_the_drawn_pixel_boundaries_at_dpr_2(tmp_path):
         DAUBED_TEST_FILE_OPEN_QUEUE="",
     )
     done = subprocess.run(
-        [sys.executable, "-c", DPR2_SOURCE, *(repr(s) for s in scales)],
+        isolated_child.python_argv(env, "-c", DPR2_SOURCE, *(repr(s) for s in scales)),
         cwd=str(Path(__file__).resolve().parent.parent),
         env=env,
         capture_output=True,

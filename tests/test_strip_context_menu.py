@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import numpy as np
 import pytest
+from PyQt5.QtCore import QDir
 from PyQt5.QtGui import QContextMenuEvent
 from PyQt5.QtWidgets import QMenu
 
@@ -436,7 +437,8 @@ def test_open_containing_folder_opens_the_folder_never_the_file(
     menu = _menu_for_entry(window, no_popup, clicked)
     _item(menu, "Open Containing Folder").trigger()
 
-    assert opened == [str(tmp_path)]
+    # A file URL's local path is `/`-separated on every platform.
+    assert opened == [QDir.fromNativeSeparators(str(tmp_path))]
 
 
 # ----------------------------------------------------------------------

@@ -15,13 +15,13 @@ from __future__ import annotations
 
 import os
 import subprocess
-import sys
 import time
 from pathlib import Path
 
 import pytest
 
 from daubed.ui import icons
+from tests import isolated_child
 
 ROOT = Path(__file__).resolve().parents[1]
 STARTUP_TIMEOUT = 60.0
@@ -65,7 +65,7 @@ def run_app(tmp_path, *args, ready_name: str = "ready", extra_env=None, wait_for
     )
     env.update(extra_env or {})
     process = subprocess.Popen(
-        [sys.executable, "-m", "daubed.app", *args],
+        isolated_child.python_argv(env, "-m", "daubed.app", *args),
         cwd=str(ROOT),
         env=env,
         stdout=subprocess.PIPE,
@@ -266,10 +266,11 @@ def test_a_confirmed_addon_registering_a_tool_still_lets_the_app_start(tmp_path)
         "DAUBED_ADDON_PATH": str(root),
     }
 
+    seed_env = dict(os.environ, QT_QPA_PLATFORM="offscreen", **env)
     seeded = subprocess.run(
-        [sys.executable, "-c", CONFIRM_SOURCE, str(addon)],
+        isolated_child.python_argv(seed_env, "-c", CONFIRM_SOURCE, str(addon)),
         cwd=str(ROOT),
-        env=dict(os.environ, QT_QPA_PLATFORM="offscreen", **env),
+        env=seed_env,
         capture_output=True,
         text=True,
     )
@@ -315,10 +316,11 @@ def test_a_confirmed_addons_window_hook_runs_at_startup(tmp_path):
         "DAUBED_NO_ADDONS": "",
         "DAUBED_ADDON_PATH": str(root),
     }
+    seed_env = dict(os.environ, QT_QPA_PLATFORM="offscreen", **env)
     seeded = subprocess.run(
-        [sys.executable, "-c", CONFIRM_SOURCE, str(addon)],
+        isolated_child.python_argv(seed_env, "-c", CONFIRM_SOURCE, str(addon)),
         cwd=str(ROOT),
-        env=dict(os.environ, QT_QPA_PLATFORM="offscreen", **env),
+        env=seed_env,
         capture_output=True,
         text=True,
     )
@@ -421,7 +423,7 @@ def _run_batch_open(
     env.pop("DAUBED_READY_FILE", None)
     env.update(extra_env or {})
     done = subprocess.run(
-        [sys.executable, "-c", source, *(str(path) for path in paths)],
+        isolated_child.python_argv(env, "-c", source, *(str(path) for path in paths)),
         cwd=str(ROOT),
         env=env,
         capture_output=True,
@@ -457,9 +459,9 @@ def test_a_stored_imported_theme_is_live_at_startup_and_a_bad_file_is_logged(tmp
         encoding="utf-8",
     )
     (themes_dir / "bad.json").write_text("{", encoding="utf-8")
-    config = tmp_path / "config" / "daubED"
-    config.mkdir(parents=True)
-    (config / "daubED.conf").write_text("[ui]\nwindow_theme=user:blue-fire\n", encoding="utf-8")
+    stored = isolated_child.settings_file(tmp_path / "config")
+    stored.parent.mkdir(parents=True)
+    stored.write_text("[ui]\nwindow_theme=user:blue-fire\n", encoding="utf-8")
 
     lines = _run_batch_open(
         tmp_path,
@@ -638,8 +640,10 @@ def test_run_script_runs_before_qt_is_touched(tmp_path):
     )
     env.pop("DISPLAY", None)
     result = subprocess.run(
-        [sys.executable, "-m", "daubed.app", "--run-script", str(script),
-         "--output", str(tmp_path / "o"), str(source)],
+        isolated_child.python_argv(
+            env, "-m", "daubed.app", "--run-script", str(script),
+            "--output", str(tmp_path / "o"), str(source),
+        ),
         cwd=str(ROOT),
         env=env,
         capture_output=True,

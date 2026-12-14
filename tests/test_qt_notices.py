@@ -12,6 +12,7 @@ from __future__ import annotations
 import csv
 import json
 import re
+import sys
 from pathlib import Path
 
 import pytest
@@ -38,6 +39,12 @@ from tools.qt_notices import (
     qt_toc_names,
     regenerate,
     render,
+)
+
+#: The checked-in notices describe the Linux wheels, so the tests holding them
+#: against the installed one answer only on Linux.
+LINUX_WHEELS = pytest.mark.skipif(
+    sys.platform != "linux", reason="the checked-in notices are for the Linux wheels"
 )
 
 APACHE = b"Apache License\nTERMS AND CONDITIONS FOR USE, REPRODUCTION,\n  AND DISTRIBUTION\n"
@@ -266,6 +273,7 @@ def _installed_qt_dist_info() -> Path:
     return dist_info
 
 
+@LINUX_WHEELS
 def test_every_mapped_binary_is_in_the_installed_wheel():
     with (_installed_qt_dist_info() / "RECORD").open(newline="", encoding="utf-8") as handle:
         recorded = {row[0] for row in csv.reader(handle) if row}
@@ -273,6 +281,7 @@ def test_every_mapped_binary_is_in_the_installed_wheel():
     assert missing == []
 
 
+@LINUX_WHEELS
 def test_the_checked_in_notices_cover_every_mapped_repository():
     directory = wheel_supplement_dir(_installed_qt_dist_info(), NOTICES_DIR)
     path = directory / SUPPLEMENT_NAME

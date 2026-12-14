@@ -572,7 +572,7 @@ if HAVE_IMAGEMAGICK_WEBP:
         webp_doc.save(animation_doc(frames, [40, 40]), path)
 
         out = subprocess.run(
-            ["convert", str(path), "-coalesce", "-depth", "8", "rgba:-"],
+            [codec_probes.imagemagick_convert(), str(path), "-coalesce", "-depth", "8", "rgba:-"],
             capture_output=True,
             timeout=60,
             check=True,

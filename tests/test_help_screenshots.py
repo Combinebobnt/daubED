@@ -29,6 +29,7 @@ from tools.help_screenshots import (
     MAX_COLUMNS,
     RECIPES,
     Studio,
+    addon_consent_prompt,
     cell_label,
     gallery_cell,
     gallery_cells,
@@ -76,7 +77,21 @@ def no_message_box(monkeypatch):
     assert asked == [], f"a recipe raised a message box: {asked}"
 
 
-@pytest.mark.parametrize("recipe", RECIPES, ids=[recipe.name for recipe in RECIPES])
+#: A recipe that shows a real `QMessageBox`, which Qt's offscreen platform
+#: cannot do on Windows without crashing; `conftest.py` deselects it there.
+_SHOWS_A_BOX = {addon_consent_prompt}
+
+
+@pytest.mark.parametrize(
+    "recipe",
+    [
+        pytest.param(recipe, marks=pytest.mark.real_message_box)
+        if recipe.setup in _SHOWS_A_BOX
+        else recipe
+        for recipe in RECIPES
+    ],
+    ids=[recipe.name for recipe in RECIPES],
+)
 def test_every_recipe_builds_something_that_grabs(qapp, no_message_box, recipe):
     studio = Studio(qapp, settle_ms=0)
     try:

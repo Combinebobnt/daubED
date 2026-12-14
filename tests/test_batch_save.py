@@ -688,7 +688,16 @@ def test_the_fields_are_stored_even_when_a_later_prompt_is_cancelled(
     assert (batch.folder / "Y1.png").read_bytes() == b"old"
 
 
-@pytest.mark.parametrize("answer", ["save", "escape", "unanswered"])
+# Answering shows the real box, which Qt's offscreen platform cannot do on
+# Windows without crashing; `unanswered` returns before showing it.
+@pytest.mark.parametrize(
+    "answer",
+    [
+        pytest.param("save", marks=pytest.mark.real_message_box),
+        pytest.param("escape", marks=pytest.mark.real_message_box),
+        "unanswered",
+    ],
+)
 def test_the_replace_question_only_proceeds_on_save(qapp, monkeypatch, answer):
     from PyQt5.QtCore import Qt
     from PyQt5.QtTest import QTest

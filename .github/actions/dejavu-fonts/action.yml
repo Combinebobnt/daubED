@@ -1,0 +1,69 @@
+name: DejaVu fonts for Qt's offscreen platform
+description: >
+  Gives Qt fonts on a runner whose offscreen platform finds none. On Windows
+  that platform does not find the system's fonts (it reads QT_QPA_FONTDIR),
+  so without this every label measures as empty text and every layout cap the
+  suite pins fails. Points QT_QPA_FONTDIR at five DejaVu faces, the family
+  the Linux gate gets from fonts-dejavu-core, so both platforms are measured
+  against the same font. The faces come out of a pinned matplotlib wheel,
+  which bundles them, and each is checked against a pinned SHA-256. They are
+  read for the run, never committed or redistributed. Run before the suite
+  action.
+runs:
+  using: composite
+  steps:
+    - uses: actions/cache@v5
+      id: cache
+      with:
+        path: ${{ runner.temp }}/dejavu-fonts
+        key: dejavu-fonts-mpl-3.11.2-v1
+
+    # Every platform's wheel holds the same font files; the Linux one is
+    # named so the fetch does not depend on which wheels exist for the runner.
+    - name: Fetch the fonts
+      if: steps.cache.outputs.cache-hit != 'true'
+      shell: bash
+      run: |
+        python -m pip download --no-deps --only-binary=:all: \
+          --platform manylinux2014_x86_64 --python-version 3.11 --implementation cp --abi cp311 \
+          --dest "$RUNNER_TEMP/mpl-wheel" matplotlib==3.11.2
+        python - <<'EOF'
+        import os, pathlib, zipfile
+        wheel = next(pathlib.Path(os.environ["RUNNER_TEMP"], "mpl-wheel").glob("matplotlib-*.whl"))
+        out = pathlib.Path(os.environ["RUNNER_TEMP"], "dejavu-fonts")
+        out.mkdir(parents=True, exist_ok=True)
+        with zipfile.ZipFile(wheel) as archive:
+            for name in archive.namelist():
+                if name.startswith("matplotlib/mpl-data/fonts/ttf/DejaVuSans"):
+                    (out / name.rsplit("/", 1)[1]).write_bytes(archive.read(name))
+        EOF
+
+    # Checked on every run, a cache hit included. The hashes are those
+    # matplotlib 3.11.2's own RECORD lists for these files.
+    - name: Verify the fonts and point Qt at them
+      shell: bash
+      run: |
+        python - <<'EOF'
+        import hashlib, os, pathlib, sys
+        pins = {
+            "DejaVuSans.ttf": "3fdf69cabf06049ea70a00b5919340e2ce1e6d02b0cc3c4b44fb6801bd1e0d22",
+            "DejaVuSans-Bold.ttf": "b184b89e3c1075f22f6b71575b6fc20d4972b3cfd3b23322ca6fd596dcaef167",
+            "DejaVuSans-Oblique.ttf": "ccdf74b350f11fd3dd5774de50e5e6346a1a5da1f5b7d5fb83590665e97a5213",
+            "DejaVuSansMono.ttf": "602ec86b8948cfcd956482fe64f94c36c867770149ef2f791d4613f443bcecb3",
+            "DejaVuSansMono-Bold.ttf": "baada9a5172fe20886251aff0433fc38461912d5daf07287e7bee56620a8da96",
+        }
+        folder = pathlib.Path(os.environ["RUNNER_TEMP"], "dejavu-fonts")
+        bad = []
+        for path in folder.iterdir():
+            if path.name not in pins:
+                path.unlink()
+        for name, digest in pins.items():
+            path = folder / name
+            if not path.is_file() or hashlib.sha256(path.read_bytes()).hexdigest() != digest:
+                bad.append(name)
+        if bad:
+            sys.exit(f"font missing or not the pinned file: {', '.join(bad)}")
+        with open(os.environ["GITHUB_ENV"], "a", encoding="utf-8") as env:
+            env.write(f"QT_QPA_FONTDIR={folder}\n")
+        print(f"QT_QPA_FONTDIR={folder}")
+        EOF

@@ -641,6 +641,7 @@ print(json.dumps({"peak_mb": kb / 1024}))
 """
 
 
+@pytest.mark.skipif(sys.platform != "linux", reason="reads the peak RSS from /proc")
 def test_a_2048_fill_at_the_maximum_search_radius_stays_under_the_rss_ceiling():
     """Run capped in a child, so a regression that scores the whole window in
     one pass fails here instead of taking the machine down."""

@@ -9,6 +9,7 @@ import pytest
 
 from daubed import preset_store, theme_store
 from daubed.theme_store import ThemeError
+from tests.platform_env import DATA_VAR, HOME_VAR
 
 WINDOW = {"window": "#353535"}
 
@@ -27,7 +28,7 @@ def file(tmp_path):
 
 def test_the_root_honours_the_env_override_and_otherwise_sits_in_user_data(tmp_path):
     assert theme_store.theme_root({theme_store.ENV_THEME_PATH: str(tmp_path)}) == tmp_path
-    fallback = theme_store.theme_root({"HOME": str(tmp_path), "XDG_DATA_HOME": str(tmp_path)})
+    fallback = theme_store.theme_root({HOME_VAR: str(tmp_path), DATA_VAR: str(tmp_path)})
     assert fallback.name == "themes"
 
 

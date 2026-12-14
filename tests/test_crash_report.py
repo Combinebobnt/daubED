@@ -27,6 +27,7 @@ from daubed.crash_report import (
     summary_for,
     write_report,
 )
+from tests.platform_env import HOME_VAR, fake_home, under_tilde
 
 
 def _make_exc():
@@ -71,7 +72,7 @@ FAKE_USER = "quillfeather"
 
 @pytest.fixture
 def fake_user(monkeypatch):
-    monkeypatch.setenv("HOME", "/home/" + FAKE_USER)
+    monkeypatch.setenv(HOME_VAR, fake_home(FAKE_USER))
     monkeypatch.setattr(crash_report.getpass, "getuser", lambda: FAKE_USER)
     return FAKE_USER
 
@@ -84,7 +85,7 @@ def fake_user(monkeypatch):
         ("Addon root: /mnt/quillfeather", "Addon root: /mnt/<user>"),
         ("/srv/quillfeather: denied", "/srv/<user>: denied"),
         ("D:\\quillfeather\\addons\\a.py", "D:\\<user>\\addons\\a.py"),
-        ("/home/quillfeather/pic.png", "~/pic.png"),
+        (os.path.join(fake_home(FAKE_USER), "pic.png"), under_tilde("pic.png")),
     ],
 )
 def test_a_path_segment_naming_the_user_is_scrubbed_outside_home(fake_user, raw, scrubbed):
@@ -117,9 +118,10 @@ def test_a_failed_username_lookup_still_scrubs_home(monkeypatch):
     def fail():
         raise OSError("no such user")
 
-    monkeypatch.setenv("HOME", "/home/" + FAKE_USER)
+    monkeypatch.setenv(HOME_VAR, fake_home(FAKE_USER))
     monkeypatch.setattr(crash_report.getpass, "getuser", fail)
-    assert crash_report.scrub_home("/home/quillfeather/a /media/x/b") == "~/a /media/x/b"
+    raw = os.path.join(fake_home(FAKE_USER), "a") + " /media/x/b"
+    assert crash_report.scrub_home(raw) == under_tilde("a") + " /media/x/b"
 
 
 def test_extract_summary_gets_the_exception_line_from_a_round_trip():

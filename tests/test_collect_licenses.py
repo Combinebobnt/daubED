@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import io
 import json
+import sys
 import tarfile
 from pathlib import Path
 
@@ -27,6 +28,12 @@ from tools.collect_licenses import (
     render_crate_notices,
     sbom_crates,
     unmet_licences,
+)
+
+#: The checked-in notices describe the Linux wheels, so the tests holding them
+#: against the installed one answer only on Linux.
+LINUX_WHEELS = pytest.mark.skipif(
+    sys.platform != "linux", reason="the checked-in notices are for the Linux wheels"
 )
 
 MIT = b"Copyright (c) 2020 A\n\nPermission is hereby granted, free of charge, to any person\n"
@@ -206,6 +213,7 @@ def test_a_crate_archive_yields_only_its_notice_files():
     assert [path for path, _ in found] == ["LICENSE-MIT", "LICENSES/Apache-2.0.txt", "NOTICE"]
 
 
+@LINUX_WHEELS
 def test_the_checked_in_notices_cover_the_installed_resvg_py(tmp_path):
     import resvg_py
 
@@ -256,6 +264,7 @@ def test_a_supplement_holding_only_generator_input_is_a_gap(site, tmp_path):
     assert len(collect(site, tmp_path / "out", notices_dir)) == 1
 
 
+@LINUX_WHEELS
 def test_the_real_venv_has_no_pyqt5_gap():
     import PyQt5
 

@@ -64,7 +64,7 @@ if HAVE_IMAGEMAGICK:
 
     def _raw_rgba(path, shape) -> np.ndarray:
         out = subprocess.run(
-            ["convert", str(path), "-depth", "8", "rgba:-"],
+            [codec_probes.imagemagick_convert(), str(path), "-depth", "8", "rgba:-"],
             capture_output=True,
             timeout=60,
             check=True,

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from contextlib import nullcontext
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -456,8 +457,8 @@ def test_recent_is_bounded_most_recent_first_and_deduplicated(window, monkeypatc
         window._remember_color_lookup(str(tmp_path / f"{i}" / "look.cube"))
     window._remember_color_lookup(str(tmp_path / "5" / "look.cube"))
     recent = window._color_lookup_recent
-    assert len(recent) == 8 and recent[0].endswith("5/look.cube")
-    assert recent[1].endswith("9/look.cube") and len(set(recent)) == 8
+    assert len(recent) == 8 and Path(recent[0]) == tmp_path / "5" / "look.cube"
+    assert Path(recent[1]) == tmp_path / "9" / "look.cube" and len(set(recent)) == 8
     doc = _adopt(window, _rgba_doc())
     path = _write_cube(tmp_path / "swap.cube")
     window._color_lookup_recent = [path]

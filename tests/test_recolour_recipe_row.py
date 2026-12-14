@@ -4,7 +4,7 @@ from dataclasses import replace
 from unittest.mock import Mock
 
 import pytest
-from PyQt5.QtCore import Qt
+from PyQt5.QtCore import QDir, Qt
 from PyQt5.QtGui import QDesktopServices
 from PyQt5.QtWidgets import QInputDialog, QMessageBox, QToolButton
 
@@ -205,7 +205,9 @@ def test_open_folder_creates_on_request_and_explains_refusal(make_row, prompts, 
     assert not recipe_dir.exists()
     row.folder_action.trigger()
     assert recipe_dir.is_dir()
-    assert prompts.openUrl.call_args.args[0].toLocalFile() == str(recipe_dir)
+    # A file URL's local path is `/`-separated on every platform.
+    opened = prompts.openUrl.call_args.args[0].toLocalFile()
+    assert opened == QDir.fromNativeSeparators(str(recipe_dir))
     prompts.warning.assert_not_called()
     prompts.openUrl.return_value = False
     row.folder_action.trigger()

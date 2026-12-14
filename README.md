@@ -1,12 +1,15 @@
 # <img src="daubed/app_icon.png" alt="" width="48" height="48"> daubED
 
-A general-purpose image editor for pictures, pixel art, sprites and textures.
+daubED is a general-purpose image editor for pictures, pixel art, sprites
+and textures. It's Linux-friendly and fits alongside other editors such as
+GIMP, Krita and Paint.NET.
+
 Indexed (palette) images are first-class: a file is saved back with the
 palette, bit depth and ancillary chunks it arrived with. Written in Python
 with PyQt5 and numpy.
 
-Many editors turn an indexed PNG into truecolour on save and drop the chunks
-they do not know, such as the `grAb` sprite offsets some game engines read.
+An indexed PNG can look unchanged after saving even if it has lost its
+palette or the `grAb` sprite offsets some game engines read.
 daubED exists to round-trip those files without damage, in a compact
 interface with a real menu bar and saving that works every time
 ([docs/DESIGN.md](docs/DESIGN.md) has the longer version).

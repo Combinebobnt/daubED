@@ -111,7 +111,9 @@ def iter_corpus(path: Path):
         for p in sorted(path.rglob("*")):
             if p.is_file():
                 data = p.read_bytes()
-                name = str(p.relative_to(path))
+                # `/`-separated on every OS, as archive member names are, so a
+                # tree and its zip report (and compare to a baseline) alike.
+                name = p.relative_to(path).as_posix()
                 if _is_corpus_png(name, data):
                     yield name, data
         return

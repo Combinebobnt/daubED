@@ -375,10 +375,11 @@ def test_default_workers_is_a_cap_not_a_literal(monkeypatch):
     is a ceiling applied to what the machine actually offers. conftest
     lowers the cap for the suite, so the shipped 8 is restored here."""
     monkeypatch.setattr(kernel_module, "_MAX_WORKERS", 8)
-    monkeypatch.setattr(kernel_module.os, "sched_getaffinity", lambda _pid: set(range(2)))
+    affinity = "sched_getaffinity"  # absent off Linux, so set it rather than replace it
+    monkeypatch.setattr(kernel_module.os, affinity, lambda _pid: set(range(2)), raising=False)
     assert kernel_module._default_workers() == 2
 
-    monkeypatch.setattr(kernel_module.os, "sched_getaffinity", lambda _pid: set(range(32)))
+    monkeypatch.setattr(kernel_module.os, affinity, lambda _pid: set(range(32)), raising=False)
     assert kernel_module._default_workers() == 8
 
 
@@ -386,7 +387,7 @@ def test_default_workers_falls_back_to_cpu_count_off_linux(monkeypatch):
     """`os.sched_getaffinity` is Linux-only, and the fallback branch is
     unreachable on the machine this suite normally runs on."""
     monkeypatch.setattr(kernel_module, "_MAX_WORKERS", 8)
-    monkeypatch.delattr(kernel_module.os, "sched_getaffinity")
+    monkeypatch.delattr(kernel_module.os, "sched_getaffinity", raising=False)
     monkeypatch.setattr(kernel_module.os, "cpu_count", lambda: 3)
     assert kernel_module._default_workers() == 3
 

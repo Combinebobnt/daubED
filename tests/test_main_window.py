@@ -13,7 +13,7 @@ from pathlib import Path
 
 import numpy as np
 import pytest
-from PyQt5.QtCore import QCoreApplication, QEvent, QPoint, QPointF, Qt
+from PyQt5.QtCore import QT_VERSION_STR, QCoreApplication, QDir, QEvent, QPoint, QPointF, Qt
 from PyQt5.QtGui import (
     QColor,
     QFontMetrics,
@@ -124,6 +124,7 @@ from tests import png_fixtures
 from tests.dds_fixtures import dds
 from tests.test_drops import UNCLAIMED_EXTENSION
 from tests.test_palette_io import MALFORMED_PALETTE_PNGS
+from tests.test_settings import UNWRITABLE_CAUSES
 
 #: The whole menu bar. Every menu ships, including the four with nothing
 #: behind them yet: a program whose menu bar grows a menu at a time tells
@@ -1028,7 +1029,13 @@ def test_every_enabled_action_is_connected_to_something(window, sample_png):
             unreportable.add(action.text())
             continue
         assert count > 0, action.text()
-    assert unreportable == QT_PROVIDED_ACTIONS
+    # Qt 5.15.2 (the last Windows wheel) answers for its own actions instead
+    # of refusing, and reports them connected; a stale name still fails where
+    # Qt refuses, which is everywhere else.
+    accepted = [QT_PROVIDED_ACTIONS]
+    if QT_VERSION_STR == "5.15.2":
+        accepted.append(set())
+    assert unreportable in accepted
 
 
 def test_the_disabled_set_is_exactly_the_unbuilt_features(window, sample_png):
@@ -4046,7 +4053,9 @@ def test_ask_save_image_path_returns_the_choice_or_nothing(
         None, "Save image", start, main_window.SAVE_FILTER, tiff, keep_name=True
     )
     if accepted:
-        assert result == (str(tmp_path / "other.png"), png)
+        # Qt names files with `/` on every OS; the caller wraps it in a Path.
+        expected = QDir.fromNativeSeparators(str(tmp_path / "other.png"))
+        assert result == (expected, png)
     else:
         assert result == ("", "")
 
@@ -7190,22 +7199,21 @@ def test_a_corrupt_saved_state_yields_a_default_window(qapp, settings):
         window.deleteLater()
 
 
-def test_an_unwritable_config_reports_rather_than_raising(qapp, tmp_path):
+@pytest.mark.parametrize("block", UNWRITABLE_CAUSES, ids=lambda f: f.__name__.strip("_"))
+def test_an_unwritable_config_reports_rather_than_raising(qapp, tmp_path, block):
     from PyQt5.QtCore import QSettings
 
     locked = tmp_path / "locked"
     locked.mkdir()
-    blocked = WindowSettings(
-        QSettings(str(locked / "daubED.ini"), QSettings.IniFormat)
-    )
+    ini = locked / "daubED.ini"
+    blocked = WindowSettings(QSettings(str(ini), QSettings.IniFormat))
     window = MainWindow(settings=blocked)
-    locked.chmod(0o500)
-    try:
-        window.close()
-        assert "Could not save" in window.status_message
-    finally:
-        locked.chmod(0o700)
-        window.deleteLater()
+    with block(locked, ini):
+        try:
+            window.close()
+            assert "Could not save" in window.status_message
+        finally:
+            window.deleteLater()
 
 
 def test_bumping_the_state_version_resets_docks_but_keeps_the_window(

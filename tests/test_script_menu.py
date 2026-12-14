@@ -91,7 +91,9 @@ def _entry(window, stem):
 def _write(script_dir, name: str, source: str):
     script_dir.mkdir(parents=True, exist_ok=True)
     path = script_dir / f"{name}.py"
-    path.write_text(textwrap.dedent(source), encoding="utf-8")
+    # Bytes, not text: text mode writes `\r\n` on Windows, and consent hashes
+    # the bytes on disk.
+    path.write_bytes(textwrap.dedent(source).encode("utf-8"))
     return path
 
 
@@ -337,7 +339,7 @@ def test_an_edited_script_asks_again(open_window, tmp_path, script_dir, script_c
     script_consent_prompt.answer = True
     window.run_script("T")
 
-    path.write_text('print("B")\n', encoding="utf-8")
+    path.write_bytes(b'print("B")\n')
     script_consent_prompt.answer = False
 
     assert window.run_script("T") is None
@@ -361,7 +363,7 @@ def test_the_bytes_that_run_are_the_bytes_that_were_asked_about(
     def swap_then_agree(_parent, shown):
         asked.append(shown)
         if len(asked) == 1:
-            shown.write_text('print("B")\n', encoding="utf-8")
+            shown.write_bytes(b'print("B")\n')
             return True
         return False
 

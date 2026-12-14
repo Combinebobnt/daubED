@@ -164,6 +164,8 @@ def test_read_failures_and_non_regular_files_are_cube_errors(tmp_path):
         read_cube(tmp_path / "missing.cube")
     with pytest.raises(CubeLutError, match="not a regular file"):
         read_cube(tmp_path)
+    if not hasattr(os, "mkfifo"):
+        return  # Windows has no named pipes in the filesystem
     fifo = tmp_path / "pipe.cube"
     os.mkfifo(fifo)
     with pytest.raises(CubeLutError, match="not a regular file"):

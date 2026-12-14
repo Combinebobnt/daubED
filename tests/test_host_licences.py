@@ -6,6 +6,7 @@ nothing here depends on the host's dpkg database."""
 
 from __future__ import annotations
 
+import sys
 from pathlib import Path
 
 import pytest
@@ -20,6 +21,12 @@ from tools.host_licences import (
     parse_dpkg_search,
     parse_manifest,
     write_host_licences,
+)
+
+#: The tool looks owners up by the resolved POSIX paths of a Linux bundle, and
+#: Windows resolves `/usr/lib/...` onto a drive, so no lookup ever matches.
+LINUX_PATHS = pytest.mark.skipif(
+    sys.platform != "linux", reason="resolves POSIX library paths of a Linux bundle"
 )
 
 
@@ -62,6 +69,7 @@ def _collect(host, binaries, query):
     return _host_collection(binaries, site, stdlib, doc_root=doc_root, query=query)
 
 
+@LINUX_PATHS
 def test_wheel_content_is_skipped_and_host_content_listed(host):
     doc_root, _, site = host
     _package(doc_root, "libfoo1")
@@ -91,12 +99,14 @@ def test_a_usrmerge_alias_resolves_an_owner_recorded_under_slash_lib(host):
     assert len(query.calls) == 1
 
 
+@LINUX_PATHS
 def test_the_first_candidate_with_an_owner_wins():
     src = Path("/usr/lib/libx.so")
     owners = owning_packages([src], _query({"/usr/lib/libx.so": "right", "/lib/libx.so": "wrong"}))
     assert owners == {src: ("right",)}
 
 
+@LINUX_PATHS
 def test_each_unsourced_file_is_one_gap_naming_it(host):
     doc_root, stdlib, _ = host
     (stdlib / "LICENSE.txt").unlink()
@@ -111,6 +121,7 @@ def test_each_unsourced_file_is_one_gap_naming_it(host):
     assert any("libnodoc" in g and "copyright" in g for g in gaps)
 
 
+@LINUX_PATHS
 def test_several_owners_are_a_gap(host):
     binaries = [("libx.so", "/usr/lib/libx.so", "BINARY")]
     _, gaps = _collect(host, binaries, _query({"/usr/lib/libx.so": ("a", "b")}))
@@ -185,6 +196,7 @@ def test_citations_are_parsed_from_every_quoted_form(text, expected):
     assert cited_licences(text) == expected
 
 
+@LINUX_PATHS
 def test_cited_texts_are_shipped_and_a_dangling_one_is_a_gap(host):
     doc_root, _, _ = host
     (doc_root / "common-licenses" / "GPL").symlink_to("GPL-3")
@@ -220,6 +232,7 @@ def test_an_existing_different_file_is_refused_and_left_alone(tmp_path):
     assert (out / "new").read_bytes() == b"new"
 
 
+@LINUX_PATHS
 def test_the_manifest_round_trips(host):
     doc_root, _, _ = host
     _package(doc_root, "libssl3", "`/usr/share/common-licenses/Apache-2.0'\n")

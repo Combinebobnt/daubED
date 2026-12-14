@@ -5,8 +5,10 @@ writable in every environment this suite runs in, and a session-shared file
 would let one test's saved layout leak into the next.
 """
 
+import contextlib
 import hashlib
 import json
+import os
 from pathlib import Path
 
 import pytest
@@ -825,17 +827,38 @@ def test_a_state_blob_from_another_version_is_rejected_wholesale(
     assert settings.restore_window(laid_out_window) is False
 
 
-def test_an_unwritable_directory_degrades_quietly(tmp_path, laid_out_window):
+@contextlib.contextmanager
+def _a_directory_at_the_file(locked, ini):
+    """Blocks the write on every OS."""
+    ini.mkdir()
+    yield
+
+
+@contextlib.contextmanager
+def _a_read_only_directory(locked, ini):
+    """POSIX only: Windows ignores a directory's read-only bit."""
+    locked.chmod(0o500)
+    try:
+        yield
+    finally:
+        locked.chmod(0o700)
+
+
+UNWRITABLE_CAUSES = [_a_directory_at_the_file] + (
+    [_a_read_only_directory] if os.name == "posix" else []
+)
+
+
+@pytest.mark.parametrize("block", UNWRITABLE_CAUSES, ids=lambda f: f.__name__.strip("_"))
+def test_an_unwritable_directory_degrades_quietly(tmp_path, laid_out_window, block):
     """A locked-down account, a full disk or a read-only container. Losing a
     saved layout is an annoyance; refusing to start is not acceptable."""
     locked = tmp_path / "locked"
     locked.mkdir()
-    settings = settings_over(locked / "daubED.ini")
-    locked.chmod(0o500)
-    try:
+    ini = locked / "daubED.ini"
+    settings = settings_over(ini)
+    with block(locked, ini):
         assert settings.save_window(laid_out_window) is False
-    finally:
-        locked.chmod(0o700)
 
 
 def test_the_state_version_is_declared_and_used(ini, laid_out_window):

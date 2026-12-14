@@ -11,7 +11,6 @@ never describe different files.
 
 from __future__ import annotations
 
-import shutil
 import subprocess
 
 import numpy as np
@@ -30,6 +29,7 @@ from daubed.io.tga_doc import (
     document_to_tga,
     losses,
 )
+from tests import codec_probes
 from tests import timing_fixtures as tf
 
 SIZE = Size(4, 3)
@@ -196,7 +196,8 @@ def test_a_tga_pillow_wrote_opens_in_the_window_indexed_with_its_warning_shown(
 
 # ImageMagick as a second outside writer and reader, defined only where it is
 # installed rather than skipped, so the suite's skip count does not move.
-HAVE_IMAGEMAGICK = bool(shutil.which("convert"))
+CONVERT = codec_probes.imagemagick_convert()
+HAVE_IMAGEMAGICK = CONVERT is not None
 
 if HAVE_IMAGEMAGICK:
 
@@ -225,7 +226,7 @@ if HAVE_IMAGEMAGICK:
         Image.fromarray(rgba, "RGBA").save(source)
         path = tmp_path / "outside.tga"
         subprocess.run(
-            ["convert", str(source), *options, "-orient", "TopLeft", str(path)],
+            [CONVERT, str(source), *options, "-orient", "TopLeft", str(path)],
             capture_output=True,
             timeout=60,
             check=True,
@@ -234,7 +235,7 @@ if HAVE_IMAGEMAGICK:
         assert header[2] == image_type
         assert header[17] & tga_codec.TOP_DOWN_BIT
         theirs = subprocess.run(
-            ["convert", str(path), "-depth", "8", "rgba:-"],
+            [CONVERT, str(path), "-depth", "8", "rgba:-"],
             capture_output=True,
             timeout=60,
             check=True,
