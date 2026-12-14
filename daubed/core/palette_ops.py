@@ -49,7 +49,11 @@ def _rgb_to_hls(rgb01: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """Vectorised `colorsys.rgb_to_hls`, elementwise over `(..., 3)` floats
     in 0..1. Division-by-zero on a grey pixel (`rangec == 0`, where the
     standard library returns early) is masked out afterwards rather than
-    guarded with a branch, since a branch has no vectorised shape."""
+    guarded with a branch, since a branch has no vectorised shape.
+
+    The saturation denominator is `2.0 - sumc`, as CPython 3.11.0 to 3.11.4
+    write it. Other releases write `2.0 - maxc - minc`, an ulp apart on some
+    colours, so the result here does not depend on the interpreter."""
     red, green, blue = rgb01[..., 0], rgb01[..., 1], rgb01[..., 2]
     maxc = np.maximum(np.maximum(red, green), blue)
     minc = np.minimum(np.minimum(red, green), blue)

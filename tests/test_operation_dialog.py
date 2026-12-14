@@ -1843,6 +1843,30 @@ def test_with_no_document_the_curve_pane_stays_plain(qapp, monkeypatch):
 MAX_SANE_DIALOG_HEIGHT = 620
 
 
+def _bare_font_allowance(bare) -> tuple[float, str]:
+    """How much larger the desktop's bare font is than the themed font the
+    caps are sized for (never below 1), and the font's name for a failure
+    message. The theme shrinks the desktop font by `FONT_POINT_SIZE_DELTA`,
+    so an unthemed dialog is allowed that much more, by the two fonts' own
+    measure. The desktop font differs from machine to machine, and a bare
+    pixel cap fails on one whose font is merely wider."""
+    from PyQt5.QtGui import QFont, QFontInfo, QFontMetricsF
+
+    from daubed.ui.theme import FONT_POINT_SIZE_DELTA, FONT_POINT_SIZE_FLOOR
+
+    info = QFontInfo(bare)
+    note = f"{info.family()} {info.pointSizeF():g}pt ({info.pixelSize()}px)"
+    if bare.pointSize() <= 0:
+        return 1.0, note
+    themed = QFont(bare)
+    themed.setPointSize(max(FONT_POINT_SIZE_FLOOR, bare.pointSize() + FONT_POINT_SIZE_DELTA))
+    sample = "Saturation 0123456789"
+    bare_metrics, themed_metrics = QFontMetricsF(bare), QFontMetricsF(themed)
+    wider = bare_metrics.horizontalAdvance(sample) / themed_metrics.horizontalAdvance(sample)
+    taller = bare_metrics.height() / themed_metrics.height()
+    return max(1.0, wider, taller), note
+
+
 def test_every_operations_sections_name_its_own_options_once():
     """Contract over the registry: a typo in a section would drop that row
     from the dialog, and a name in two sections would build it twice."""
@@ -1890,8 +1914,10 @@ def test_gradient_maps_dialog_fits_both_caps_themed_and_unthemed(qapp, themed):
 
     font, sheet = qapp.font(), qapp.styleSheet()
     applied = qapp.property(_FONT_APPLIED_PROPERTY)
+    bare = QFontDatabase.systemFont(QFontDatabase.GeneralFont)
+    allowance, note = (1.0, "themed") if themed else _bare_font_allowance(bare)
     try:
-        qapp.setFont(QFontDatabase.systemFont(QFontDatabase.GeneralFont))
+        qapp.setFont(bare)
         qapp.setStyleSheet("")
         if themed:
             qapp.setProperty(_FONT_APPLIED_PROPERTY, None)
@@ -1903,8 +1929,8 @@ def test_gradient_maps_dialog_fits_both_caps_themed_and_unthemed(qapp, themed):
         qapp.setFont(font)
         qapp.setStyleSheet(sheet)
         qapp.setProperty(_FONT_APPLIED_PROPERTY, applied)
-    assert hint.width() <= MAX_SANE_DIALOG_WIDTH, hint
-    assert hint.height() <= MAX_SANE_DIALOG_HEIGHT, hint
+    assert hint.width() <= MAX_SANE_DIALOG_WIDTH * allowance, (hint, note)
+    assert hint.height() <= MAX_SANE_DIALOG_HEIGHT * allowance, (hint, note)
 
 
 def _theme_cases():
@@ -1933,8 +1959,10 @@ def test_the_reset_bearing_dialogs_fit_their_caps_under_every_theme(qapp, case):
     font, sheet = qapp.font(), qapp.styleSheet()
     applied = qapp.property(_FONT_APPLIED_PROPERTY)
     hints = {}
+    bare = QFontDatabase.systemFont(QFontDatabase.GeneralFont)
+    allowance, note = _bare_font_allowance(bare) if case == "unthemed" else (1.0, case)
     try:
-        qapp.setFont(QFontDatabase.systemFont(QFontDatabase.GeneralFont))
+        qapp.setFont(bare)
         qapp.setStyleSheet("")
         if case != "unthemed":
             name = case
@@ -1959,9 +1987,9 @@ def test_the_reset_bearing_dialogs_fit_their_caps_under_every_theme(qapp, case):
         qapp.setStyleSheet(sheet)
         qapp.setProperty(_FONT_APPLIED_PROPERTY, applied)
     for name, hint in hints.items():
-        assert hint.width() <= MAX_SANE_DIALOG_WIDTH, (name, hint)
+        assert hint.width() <= MAX_SANE_DIALOG_WIDTH * allowance, (name, hint, note)
     for name in ("gradient_map", "posterize"):
-        assert hints[name].height() <= MAX_SANE_DIALOG_HEIGHT, (name, hints[name])
+        assert hints[name].height() <= MAX_SANE_DIALOG_HEIGHT * allowance, (name, hints[name], note)
 
 
 def _form_labels(form) -> list:

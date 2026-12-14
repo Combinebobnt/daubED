@@ -167,16 +167,28 @@ def _first_system_ttf() -> str | None:
     ability to parse a hand-built font file, so copying one real file's
     bytes is the honest way to get something `ImageFont.truetype` will
     actually open.
+
+    The first file Pillow opens, not the first on disk: a machine's first
+    font can be one FreeType refuses at the default size (a colour emoji
+    font holds one fixed bitmap size), which `font_index` rightly skips.
     """
     import os
+
+    from PIL import ImageFont
 
     for directory in ("/usr/share/fonts", "/usr/local/share/fonts"):
         if not os.path.isdir(directory):
             continue
         for root, _dirs, filenames in os.walk(directory):
-            for name in filenames:
-                if name.lower().endswith((".ttf", ".otf")):
-                    return os.path.join(root, name)
+            for name in sorted(filenames):
+                if not name.lower().endswith((".ttf", ".otf")):
+                    continue
+                path = os.path.join(root, name)
+                try:
+                    ImageFont.truetype(path).getname()
+                except Exception:
+                    continue
+                return path
     return None
 
 

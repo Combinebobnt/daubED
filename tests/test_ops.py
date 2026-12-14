@@ -1827,9 +1827,32 @@ def test_a_bounds_only_change_on_an_indexed_document_records_nothing():
 # ----------------------------------------------------------------------
 
 
+def _scalar_rgb_to_hls(r: float, g: float, b: float) -> tuple[float, float, float]:
+    """`colorsys.rgb_to_hls` written out, with the saturation denominator as
+    `2.0 - sumc`. CPython 3.11.0 to 3.11.4 ship that form and every other
+    release `2.0 - maxc - minc`, an ulp apart on some colours, which is
+    enough to flip a byte at hues 15, 30 and 90. Calling the interpreter's
+    own would make the reference depend on which Python runs the suite."""
+    maxc, minc = max(r, g, b), min(r, g, b)
+    sumc, rangec = maxc + minc, maxc - minc
+    lightness_val = sumc / 2.0
+    if minc == maxc:
+        return 0.0, lightness_val, 0.0
+    s = rangec / sumc if lightness_val <= 0.5 else rangec / (2.0 - sumc)
+    rc, gc, bc = (maxc - r) / rangec, (maxc - g) / rangec, (maxc - b) / rangec
+    if r == maxc:
+        h = bc - gc
+    elif g == maxc:
+        h = 2.0 + rc - bc
+    else:
+        h = 4.0 + gc - rc
+    return (h / 6.0) % 1.0, lightness_val, s
+
+
 def _reference_hue_rotation(rgb: np.ndarray, hue: int) -> np.ndarray:
-    """A scalar per-pixel loop through the standard library's own
-    `colorsys.rgb_to_hls`/`hls_to_rgb`, independent of and structurally
+    """A scalar per-pixel loop through `colorsys`'s HLS conversion (the
+    forward half written out above, the return half the standard library's
+    own `hls_to_rgb`), independent of and structurally
     different from `hsl_shift_rgb`'s vectorised numpy formula: the
     algorithm `shifted_entries` used per entry before `hsl_shift_rgb` was
     extracted from it. Hue alone must still match it byte for byte under
@@ -1839,7 +1862,7 @@ def _reference_hue_rotation(rgb: np.ndarray, hue: int) -> np.ndarray:
     flat_out = out.reshape(-1, 3)
     for i in range(flat_in.shape[0]):
         red, green, blue = (int(v) / 255.0 for v in flat_in[i])
-        h, lightness_val, s = colorsys.rgb_to_hls(red, green, blue)
+        h, lightness_val, s = _scalar_rgb_to_hls(red, green, blue)
         # colorsys reads s as 1 + 1ulp on e.g. (9, 14, 255); the old routine clipped it.
         lightness_val, s = min(1.0, max(0.0, lightness_val)), min(1.0, max(0.0, s))
         r2, g2, b2 = colorsys.hls_to_rgb((h + hue / 360.0) % 1.0, lightness_val, s)

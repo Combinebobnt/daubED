@@ -712,8 +712,12 @@ def test_wrapped_steps_stay_visibly_apart(window, macro_dir, manager, qapp):
     dialog = manager()
     steps = dialog.step_list
     steps.setFont(QFont("Sans Serif", 9))
-    # Tall enough that step 2 starts on screen with list spacing too (570 > 565 at 700).
     dialog.resize(900, 760)
+    qapp.processEvents()
+    # A step's wrapped height follows the machine's font, so make room for all
+    # of step 1 and the first lines of step 2, with list spacing too.
+    room = steps.visualItemRect(steps.item(1)).top() + 4 * steps.fontMetrics().lineSpacing()
+    dialog.resize(900, dialog.height() + max(0, room - steps.viewport().height()))
     qapp.processEvents()
     boundary = steps.visualItemRect(steps.item(1)).top()
     assert 0 < boundary < steps.viewport().height()
