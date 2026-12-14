@@ -1319,7 +1319,7 @@ def test_jitter_controls_fit_in_one_generated_dialog(qapp, indexed):
            else _document(_rgba_pattern(7, 9)))
     dialog = OperationDialog(JitterOperation(), doc)
     dialog.adjustSize()
-    assert dialog.width() <= MAX_SANE_DIALOG_WIDTH
+    assert dialog.width() <= MAX_SANE_DIALOG_WIDTH * leftover_font_allowance()
     assert dialog.tabs is None and dialog.preset_row is not None
     assert dialog.preview_box is not None
     for name in ("mode", "amount", "spacing", "angle", "seed"):
@@ -1355,7 +1355,7 @@ def test_distort_controls_fit_one_form(qapp, indexed, name, labels):
 
     dialog = OperationDialog(OPERATIONS[name](), indexed_doc() if indexed else rgba_doc())
     dialog.adjustSize()
-    assert dialog.width() <= MAX_SANE_DIALOG_WIDTH
+    assert dialog.width() <= MAX_SANE_DIALOG_WIDTH * leftover_font_allowance()
     assert dialog.tabs is None and dialog.preset_row is not None
     assert dialog.preview_box is not None
     assert {key: label.text() for key, label in dialog._labels.items()} == labels
@@ -1570,7 +1570,7 @@ def test_blur_and_drop_shadow_sliders_are_plain_grooves_at_a_sane_width(qapp):
         assert sliders, op.title
         for field in sliders:
             assert field.slider.styleSheet() == "", (op.title, field)
-        assert dialog.sizeHint().width() <= MAX_SANE_DIALOG_WIDTH, (
+        assert dialog.sizeHint().width() <= MAX_SANE_DIALOG_WIDTH * leftover_font_allowance(), (
             op.title,
             dialog.sizeHint().width(),
         )
@@ -1606,10 +1606,10 @@ def test_no_registered_operation_builds_a_dialog_wider_than_the_cap(qapp):
             bound = _graph_pane_dialog_bound(dialog, graph_fields)
             dialog.deleteLater()
             assert width <= bound, (name, width, bound)
-            assert width <= MAX_SANE_GRAPH_DIALOG_WIDTH, (name, width)
+            assert width <= MAX_SANE_GRAPH_DIALOG_WIDTH * leftover_font_allowance(), (name, width)
             continue
         dialog.deleteLater()
-        assert width <= MAX_SANE_DIALOG_WIDTH, (name, width)
+        assert width <= MAX_SANE_DIALOG_WIDTH * leftover_font_allowance(), (name, width)
 
 
 #: Field types that carry a graph pane, exempt from the flat width cap.
@@ -1867,6 +1867,19 @@ def _bare_font_allowance(bare) -> tuple[float, str]:
     return max(1.0, wider, taller), note
 
 
+def leftover_font_allowance() -> float:
+    """The cap allowance for whichever font an earlier test left on the
+    shared application: 1 once a theme has shrunk it, else the bare desktop
+    font's. A walk that builds dialogs without choosing a font multiplies its
+    cap by this, so its verdict does not turn on test order and the machine."""
+    from daubed.ui.theme import _FONT_APPLIED_PROPERTY
+
+    app = QApplication.instance()
+    if app.property(_FONT_APPLIED_PROPERTY):
+        return 1.0
+    return _bare_font_allowance(app.font())[0]
+
+
 def test_every_operations_sections_name_its_own_options_once():
     """Contract over the registry: a typo in a section would drop that row
     from the dialog, and a name in two sections would build it twice."""
@@ -1897,7 +1910,7 @@ def test_no_registered_operation_builds_a_dialog_taller_than_the_cap(qapp):
         dialog = OperationDialog(operation, rgba_doc())
         height = dialog.sizeHint().height()
         dialog.deleteLater()
-        assert height <= MAX_SANE_DIALOG_HEIGHT, (name, height)
+        assert height <= MAX_SANE_DIALOG_HEIGHT * leftover_font_allowance(), (name, height)
 
 
 @pytest.mark.parametrize("themed", [False, True], ids=["unthemed", "themed"])

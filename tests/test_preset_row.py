@@ -34,7 +34,11 @@ from daubed.ui import preset_row
 from daubed.ui.custom_dialogs import dialog_for
 from daubed.ui.operation_dialog import OperationDialog
 from tests.ops_fixtures import indexed_doc, rgba_doc
-from tests.test_operation_dialog import MAX_SANE_DIALOG_HEIGHT, MAX_SANE_DIALOG_WIDTH
+from tests.test_operation_dialog import (
+    MAX_SANE_DIALOG_HEIGHT,
+    MAX_SANE_DIALOG_WIDTH,
+    leftover_font_allowance,
+)
 
 OP = "gradient_map"
 FIRE = ((0, (0, 0, 0)), (41.35, (128, 0, 0)), (255, (255, 255, 0)))
@@ -346,7 +350,9 @@ def test_a_hand_built_dialog_stays_within_the_caps_with_a_long_preset_name(
     preset_store.save("A" * 60, name, {}, preset_dir)
     dialog = _open(name)
     hint = dialog.sizeHint()
-    assert hint.width() <= MAX_SANE_DIALOG_WIDTH and hint.height() <= MAX_SANE_DIALOG_HEIGHT, hint
+    allowance = leftover_font_allowance()
+    assert hint.width() <= MAX_SANE_DIALOG_WIDTH * allowance, hint
+    assert hint.height() <= MAX_SANE_DIALOG_HEIGHT * allowance, hint
     dialog.deleteLater()
 
 
@@ -965,7 +971,8 @@ def test_the_dialog_stays_narrow_with_a_long_preset_name(qapp, preset_dir):
     _save("A" * 60, {"gradient": FIRE}, preset_dir)
     dialog = _dialog(rgba_doc())
     assert _swatch(dialog, "A" * 60) is not None
-    assert dialog.sizeHint().width() <= MAX_SANE_DIALOG_WIDTH, dialog.sizeHint().width()
+    width = dialog.sizeHint().width()
+    assert width <= MAX_SANE_DIALOG_WIDTH * leftover_font_allowance(), width
     dialog.deleteLater()
 
 
