@@ -1,4 +1,4 @@
-# daubED
+# <img src="daubed/app_icon.png" alt="" width="48" height="48"> daubED
 
 A general-purpose image editor for pictures, pixel art, sprites and textures.
 Indexed (palette) images are first-class: a file is saved back with the

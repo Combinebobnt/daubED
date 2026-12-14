@@ -11,7 +11,7 @@ on:
   workflow_dispatch:
     inputs:
       other-os:
-        description: Also run Windows and macOS (untested platforms; allowed to fail)
+        description: Also run the suite on Windows and a start-up check on macOS (untested platforms; allowed to fail)
         type: boolean
         default: false
 permissions:
@@ -47,15 +47,24 @@ jobs:
   # evidence about Windows or macOS, not a gate: it runs only when someone
   # dispatches the workflow with the box ticked, and its result never fails
   # the workflow. The dependency pins are complete on Linux only.
+  #
+  # Windows runs the whole suite. macOS only installs the dependencies and
+  # runs the two start-up checks, about a minute of work: hosted macOS runners
+  # are too unreliable to be worth an hour-long suite.
   other-os:
     if: github.event_name == 'workflow_dispatch' && inputs.other-os
     continue-on-error: true
     strategy:
       fail-fast: false
       matrix:
-        runner: [windows-2025, macos-15]
+        include:
+          - runner: windows-2025
+            timeout: 120
+          - runner: macos-15
+            timeout: 15
+    name: other-os (${{ matrix.runner }})
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 120
+    timeout-minutes: ${{ matrix.timeout }}
     steps:
       - uses: actions/checkout@v5
         with:
@@ -70,3 +79,16 @@ jobs:
       - uses: ./.github/actions/install-deps
 
       - uses: ./.github/actions/suite
+        if: runner.os != 'macOS'
+
+      # From the source tree: every module imports, the help pages, licence
+      # text and codecs load, then a real main window is built offscreen.
+      - name: Start-up checks (macOS)
+        if: runner.os == 'macOS'
+        shell: bash
+        timeout-minutes: 5
+        env:
+          PYTHONPATH: .
+        run: |
+          python packaging/entry_frozen.py --self-check
+          python packaging/entry_frozen.py --smoke
