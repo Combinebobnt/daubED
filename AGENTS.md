@@ -231,6 +231,12 @@ rising count means something masked as unrunnable that should have run: filter
 an unrunnable case out of its parametrize list at collection instead of
 `pytest.skip`-ing it, and guard every filtered list against coming out empty.
 
+**Windows runs the suite as a required CI job** (`offscreen`, DejaVu from
+the `dejavu-fonts` action). `real_message_box` tests are deselected there (a
+shown `QMessageBox` crashes Qt 5.15.2 offscreen on Windows); 25 skip on a
+full run (2026-12-14). Its text measures ~1% wider, so an exact Linux layout
+check may need `WINDOWS_TEXT_MARGIN` (`tests/test_toolbars.py`).
+
 `DAUBED_TEST_FILE_OPEN_QUEUE` (`app.py`, read in `main()`) is a different
 kind of seam: a pathsep-joined list of paths `main()` offers to the
 file-open relay before draining it, standing in for a macOS `QFileOpenEvent`
