@@ -34,15 +34,17 @@ import sys
 # Before any PyQt5 import anywhere. See the module docstring.
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
+# The offscreen platform reports 100 DPI on Linux and Windows unless told
+# otherwise, and the widths and caps the suite pins were measured at 96.
+os.environ.setdefault("QT_FONT_DPI", "96")
+
 # Windows' offscreen platform finds no fonts by itself (it reads them from
-# QT_QPA_FONTDIR), and with none every label measures as empty text; it also
-# reports 100 DPI where the caps the suite pins were measured at 96.
+# QT_QPA_FONTDIR), and with none every label measures as empty text.
 # A value already set (CI points at the font the Linux gate uses) wins.
 if sys.platform == "win32":
     os.environ.setdefault(
         "QT_QPA_FONTDIR", os.path.join(os.environ.get("WINDIR", r"C:\Windows"), "Fonts")
     )
-    os.environ.setdefault("QT_FONT_DPI", "96")
 
 # The suite shares the machine, so each xdist worker gets one BLAS thread;
 # OpenBLAS reads this once at load, and xdist workers inherit it from here.

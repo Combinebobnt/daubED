@@ -233,8 +233,8 @@ an unrunnable case out of its parametrize list at collection instead of
 
 **Windows runs the suite as a required CI job** (`offscreen`, DejaVu from
 the `dejavu-fonts` action). `real_message_box` tests are deselected there (a
-shown `QMessageBox` crashes Qt 5.15.2 offscreen on Windows); 25 skip on a
-full run (2026-12-14). Its text measures ~1% wider, so an exact Linux layout
+shown `QMessageBox` crashes Qt 5.15.2 offscreen on Windows); 23 skip on a
+full run (2026-12-15). Its text measures ~1% wider, so an exact Linux layout
 check may need `WINDOWS_TEXT_MARGIN` (`tests/test_toolbars.py`).
 The Windows build leg's licence texts come from a table, not a package
 database (`tools/host_licences.py`).
