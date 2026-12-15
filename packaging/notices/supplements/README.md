@@ -8,22 +8,26 @@ text for. Each file is the crate's own, from its upstream repository:
   07a910ae2a, which added the full texts after 1.0.3 was published. The
   copyright lines it applies to are in the archive's own `COPYING`.
 
-## Windows runtime
+## Windows and macOS runtime
 
-`runtime-win32/` covers the python.org runtime files a Windows bundle carries
-(`tools/host_licences.py`'s `WINDOWS_RUNTIME` says which files take which
-texts), beside the install's own `LICENSE.txt`, which the build copies:
+`runtime-cpython/` and `runtime-win32/` cover the python.org runtime files a
+Windows or macOS bundle carries (`tools/host_licences.py`'s `WINDOWS_RUNTIME`
+and `DARWIN_RUNTIME` say which files take which texts), beside the install's
+own `LICENSE.txt`, which the build copies:
 
-- `cpython-<X.Y.Z>-incorporated-software.txt`: the "Licenses and
-  Acknowledgements for Incorporated Software" section of CPython's
-  `Doc/license.rst` at tag `v<X.Y.Z>`, for the exact interpreter version the
-  build runs. A build on another version stops until its file exists:
+- `runtime-cpython/cpython-<X.Y.Z>-incorporated-software.txt`, both
+  platforms: the "Licenses and Acknowledgements for Incorporated Software"
+  section of CPython's `Doc/license.rst` at tag `v<X.Y.Z>`, for the exact
+  interpreter version the build runs. It includes OpenSSL's licence, which
+  covers the copy both installers ship. A build on another version stops
+  until its file exists:
 
       .venv/bin/python3 tools/collect_licenses.py --regenerate-cpython-notices X.Y.Z
 
-- `MSVC-RUNTIME.txt`: the statement covering the Microsoft Visual C++ runtime
-  files, which ship as Microsoft Distributable Code. Any such file anywhere in
-  the bundle, a wheel's copy included, requires it.
+- `runtime-win32/MSVC-RUNTIME.txt`, Windows only: the statement covering the
+  Microsoft Visual C++ runtime files, which ship as Microsoft Distributable
+  Code. Any such file anywhere in the bundle, a wheel's copy included,
+  requires it.
 
 ## Wheels
 

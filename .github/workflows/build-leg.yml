@@ -1,7 +1,8 @@
 name: build-leg
 # One platform's build leg: test, freeze, verify, package, upload. build.yml
-# runs it once per matrix row, Linux and Windows; a step only one platform
-# needs is guarded by runner.os.
+# runs it once per matrix row for Linux and Windows, and once more for macOS
+# as its own job after those; a step only one platform needs is guarded by
+# runner.os. The macOS leg runs no suite (build.yml has why).
 on:
   workflow_call:
     inputs:
@@ -12,12 +13,16 @@ on:
         description: Names the artifact and the release files, as in linux-x86_64.
         type: string
         required: true
+      job-minutes:
+        description: The leg's time limit. The macOS leg, which runs no suite, takes a short one.
+        type: number
+        default: 150
 permissions:
   contents: read
 jobs:
   leg:
     runs-on: ${{ inputs.runner }}
-    timeout-minutes: 150
+    timeout-minutes: ${{ inputs.job-minutes }}
     # Bash on every platform: Windows would otherwise run each step in
     # PowerShell, where "$TAG" is an empty PowerShell variable rather than the
     # environment variable, and the tag check would fail on the first real tag.
@@ -56,7 +61,9 @@ jobs:
       - uses: ./.github/actions/qt-linux-libs
         if: runner.os == 'Linux'
 
+      # macOS installs only what its build venv needs, further down.
       - uses: ./.github/actions/install-deps
+        if: runner.os != 'macOS'
 
       - uses: ./.github/actions/freedoom-iwad
         if: runner.os == 'Linux'
@@ -69,8 +76,11 @@ jobs:
 
       # A bundle is never built from a tree whose public suite is red. Tests
       # only: ruff (the Lint step and tests/test_lint.py) runs in the test
-      # workflow, not here.
+      # workflow, not here. A hosted macOS job never runs the suite; the
+      # macOS leg starts only after the Linux and Windows legs, suites
+      # included, have passed (build.yml's needs), which keeps the rule.
       - uses: ./.github/actions/suite
+        if: runner.os != 'macOS'
         with:
           lint: 'false'
 
@@ -140,6 +150,50 @@ jobs:
           PYTHON: build-venv/Scripts/python
         run: bash packaging/collect_release_windows.sh "$LABEL"
 
+      # The same clean venv as Windows, for the same reason. PyInstaller's
+      # macOS-only dependency (macholib) comes in through constraints.txt.
+      - name: Make the clean build environment (macOS)
+        if: runner.os == 'macOS'
+        env:
+          PIP_VERSION: '26.2.1'
+        run: |
+          python -m venv build-venv
+          build-venv/bin/python -m pip install --upgrade "pip==$PIP_VERSION"
+          build-venv/bin/python -m pip install --only-binary :all: -c constraints.txt \
+            -r requirements.txt -r packaging/requirements-build.txt
+
+      # BUNDLE ad-hoc signs the .app, and by default only logs a failure to
+      # do so; these make a signing failure stop the build. The signature is
+      # verified again before anything runs the app.
+      - name: Freeze the app (macOS)
+        if: runner.os == 'macOS'
+        env:
+          PYINSTALLER_STRICT_BUNDLE_CODESIGN_ERROR: '1'
+          PYINSTALLER_VERIFY_BUNDLE_SIGNATURE: '1'
+        run: |
+          build-venv/bin/python -m PyInstaller packaging/daubed.spec --noconfirm
+          codesign --verify --deep --strict --verbose=2 dist/daubED.app
+
+      # Self-check and offscreen smoke of the .app, every licence check on
+      # the onedir beside it, and the .app against that onedir, in one run.
+      - name: Verify the frozen app (macOS)
+        if: runner.os == 'macOS'
+        run: build-venv/bin/python tools/verify_frozen_build.py
+
+      # The real platform plugin.
+      - name: Start the app on the cocoa platform plugin
+        if: runner.os == 'macOS'
+        timeout-minutes: 3
+        env:
+          QT_QPA_PLATFORM: cocoa
+        run: dist/daubED.app/Contents/MacOS/daubED --smoke
+
+      - name: Collect the release files and check the final archive (macOS)
+        if: runner.os == 'macOS'
+        env:
+          PYTHON: build-venv/bin/python
+        run: bash packaging/collect_release_macos.sh "$LABEL"
+
       # One flat folder: download-artifact keeps each artifact's inner layout,
       # and the release job attaches artifacts/* only.
       - uses: actions/upload-artifact@v6
@@ -173,4 +227,24 @@ jobs:
               print("no dist/daubED")
           EOF
           cat build/daubed/Analysis-00.toc || true
+          cat build/daubed/warn-daubed.txt || true
+
+      # As the Windows report above: where the interpreter and its OpenSSL
+      # come from, what the app holds and how it is signed. Never fails the leg.
+      - name: macOS build diagnostics
+        if: always() && runner.os == 'macOS'
+        continue-on-error: true
+        run: |
+          build-venv/bin/python - <<'EOF' || true
+          import sys, sysconfig, _ssl
+          print("sys.executable:", sys.executable)
+          print("sys.base_prefix:", sys.base_prefix)
+          print("PYTHONFRAMEWORK:", sysconfig.get_config_var("PYTHONFRAMEWORK"))
+          print("_ssl:", _ssl.__file__)
+          EOF
+          otool -L "$(build-venv/bin/python -c 'import _ssl; print(_ssl.__file__)')" || true
+          find dist -maxdepth 4 || true
+          otool -L dist/daubED.app/Contents/MacOS/daubED || true
+          codesign -dv --verbose=2 dist/daubED.app || true
+          plutil -p dist/daubED.app/Contents/Info.plist || true
           cat build/daubed/warn-daubed.txt || true

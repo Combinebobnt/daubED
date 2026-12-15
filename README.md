@@ -32,10 +32,10 @@ inventory.
 
 ## Download
 
-Prebuilt builds for Linux x86_64 and 64-bit Windows will be attached to the
-[Releases](https://github.com/Combinebobnt/daubED/releases) page, and will be
-the easiest way to get the program: no Python install needed. None is
-published yet, so for now run it from source, below.
+Prebuilt builds for Linux x86_64, 64-bit Windows and Apple Silicon Macs will
+be attached to the [Releases](https://github.com/Combinebobnt/daubED/releases)
+page, and will be the easiest way to get the program: no Python install
+needed. None is published yet, so for now run it from source, below.
 
 **Windows (UNTESTED!):** Windows 10 or 11, 64-bit. Download
 `daubED-<version>-windows-x86_64.zip`, right-click it and choose Extract All,
@@ -44,6 +44,15 @@ inside the zip: Windows would start it without the files beside it. The
 program is not code-signed, so the first start shows "Windows protected your
 PC"; choose More info, then Run anyway. Antivirus software may scan it on
 first start, which can take a few seconds.
+
+**macOS (UNTESTED!):** Apple Silicon (M1 or later), macOS 14 or later.
+Download `daubED-<version>-macos-arm64.zip`, open it to unzip `daubED.app`,
+and move the app to Applications. The app is not notarized by Apple, so
+macOS blocks the first start. On macOS 15, try to open it once, then go to
+System Settings > Privacy & Security and choose Open Anyway. On macOS 14,
+Control-click the app and choose Open. Or, in Terminal:
+`xattr -dr com.apple.quarantine /Applications/daubED.app`. Intel Macs:
+run it from source, below.
 
 ## Run from source
 
@@ -180,7 +189,10 @@ every command's current key, filterable by name or key.
   Windows bundle is built and start-up checked there, but the program has
   not been run on a Windows desktop yet. Until it has, treat the Windows
   download and `LAUNCH_daubED_Windows.bat` as untested.
-- **macOS:** never run.
+- **macOS:** the Apple Silicon app is built and start-up checked on a
+  hosted macOS 15 runner in CI, but has never been run by a person. Until it
+  has, treat the macOS download and `LAUNCH_daubED_LinuxMac.sh` on macOS as
+  untested.
 
 Reports from Windows or macOS are welcome, even ones that only say what
 happened on first launch.
@@ -211,6 +223,8 @@ needing a Python install on the machine that runs it. The Windows bundle is
 built by the `build` workflow on a hosted Windows runner
 (`.github/workflows/build-leg.yml` has the steps); its licence texts for the
 Python runtime come from a checked-in table rather than a package database.
+The macOS app is built the same way on a hosted macOS runner, from the
+python.org Python framework, and is ad-hoc signed only.
 
 Both need glibc 2.35 or newer where they run: Ubuntu 22.04, Debian 12, or a
 later release of either (or of most other current distributions). RHEL 9 and

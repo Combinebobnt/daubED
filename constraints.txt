@@ -17,8 +17,9 @@
 # the line here from `pip freeze`, and for resvg_py or PyQt5-Qt5 regenerate
 # the notices in the same commit.
 #
-# Complete on Linux and Windows, the two platforms a bundle is built on. The
-# Windows-only packages are pinned below behind a marker, and PyQt5-Qt5 has
+# Complete on Linux, Windows and macOS, the platforms a bundle is built on.
+# The Windows-only and macOS-only packages are pinned below behind a marker
+# (macOS adds only PyInstaller's Mach-O reader to the Linux set), and PyQt5-Qt5 has
 # one pin per platform: 5.15.19 was published with no Windows wheel, so
 # Windows takes 5.15.2, and each version has its own checked-in Qt notices.
 # pip and setuptools still float, since the interpreter supplies them.
@@ -59,3 +60,6 @@ pyinstaller-hooks-contrib==2026.7
 colorama==0.4.6 ; sys_platform == "win32"
 pefile==2024.8.26 ; sys_platform == "win32"
 pywin32-ctypes==0.2.3 ; sys_platform == "win32"
+
+# macOS only: PyInstaller's extra dependency there.
+macholib==1.16.4 ; sys_platform == "darwin"

@@ -173,4 +173,7 @@ The first public version, published as source only.
   container, carrying the licence texts of the libraries bundled.
 - **Windows download.** A 64-bit Windows build, a zip to extract and run with
   no Python install, built and start-up checked on a hosted Windows runner.
+- **macOS download.** A zipped app for Apple Silicon Macs (macOS 14 or
+  later), not notarized, built and start-up checked on a hosted macOS
+  runner only.
 - Licensed GPL-3.0-or-later.

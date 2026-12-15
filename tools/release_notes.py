@@ -3,7 +3,11 @@
 section, then a footer saying where the corresponding source is. The release
 workflow writes the output to a file and makes the draft release from it.
 
-    python3 tools/release_notes.py v0.1
+    python3 tools/release_notes.py v0.1 [--artifacts DIR]
+
+With `--artifacts`, the footer describes the macOS app only when DIR holds
+its zip: the macOS leg is optional for a release, and a body must not
+describe a file the release lacks.
 
 The changelog readers live here rather than in `daubed/` because
 `CHANGELOG.md` is a repository document that no bundle carries, so nothing
@@ -39,6 +43,12 @@ runtime is the python.org build named in its own `.build-info.txt` file. \
 Every bundle holds the licence texts for all of these in its `third-party` \
 directory.\
 """
+_MACOS_FOOTER = """The macOS app's Python runtime is the python.org framework build, and its \
+Qt the PyQt5-Qt5 wheel pinned for every platform but Windows, both named in \
+its own `.build-info.txt` file, which also lists the oldest macOS each \
+bundled binary declares.\
+"""
+MACOS_ZIP_GLOB = "*-macos-arm64.zip"
 
 
 def headings(changelog: str) -> list[str]:
@@ -69,13 +79,16 @@ def section_for(version: str, changelog: str) -> str:
     return "\n".join(body).strip()
 
 
-def render(version: str, changelog: str) -> str:
-    """The release body for `version`. Raises ValueError on an unknown
-    version, an empty section or a body GitHub would refuse."""
+def render(version: str, changelog: str, macos: bool = True) -> str:
+    """The release body for `version`, its footer describing the macOS app
+    when `macos`. Raises ValueError on an unknown version, an empty section
+    or a body GitHub would refuse. The default is the longest body, which is
+    what the tag check must fit."""
     section = section_for(version, changelog)
     if not section:
         raise ValueError(f"CHANGELOG.md's section for version {version!r} is empty")
-    body = f"{section}\n\n{_FOOTER}\n"
+    footer = f"{_FOOTER}\n\n{_MACOS_FOOTER}" if macos else _FOOTER
+    body = f"{section}\n\n{footer}\n"
     if len(body) > BODY_LIMIT:
         raise ValueError(
             f"the release body for {version!r} is {len(body)} characters, over GitHub's"
@@ -86,11 +99,13 @@ def render(version: str, changelog: str) -> str:
 
 def main(argv: list[str] | None = None) -> int:
     args = sys.argv[1:] if argv is None else argv
-    if len(args) != 1:
-        print("usage: release_notes.py <tag>", file=sys.stderr)
+    if len(args) not in (1, 3) or (len(args) == 3 and args[1] != "--artifacts"):
+        print("usage: release_notes.py <tag> [--artifacts DIR]", file=sys.stderr)
         return 2
+    macos = len(args) == 1 or any(Path(args[2]).glob(MACOS_ZIP_GLOB))
     try:
-        body = render(args[0].removeprefix("v"), CHANGELOG.read_text(encoding="utf-8"))
+        changelog = CHANGELOG.read_text(encoding="utf-8")
+        body = render(args[0].removeprefix("v"), changelog, macos)
     except ValueError as error:
         print(f"release_notes: {error}", file=sys.stderr)
         return 1

@@ -121,6 +121,31 @@ def test_a_body_over_the_hosting_limit_is_refused_rather_than_cut():
         render("0.2.0", over)
 
 
+def test_the_tag_check_fits_the_longest_footer_so_a_macos_release_cannot_overflow():
+    short = len(render("0.2.0", "## [0.2.0]\n\nx\n", macos=False)) - 1
+    fits_without_macos = "## [0.2.0]\n\n" + "x" * (BODY_LIMIT - short) + "\n"
+    assert len(render("0.2.0", fits_without_macos, macos=False)) == BODY_LIMIT
+    error = check("v0.2.0", "0.2.0", fits_without_macos)
+    assert error is not None and f"over GitHub's limit of {BODY_LIMIT}" in error
+
+
+def test_the_footer_describes_the_macos_app_only_when_its_zip_was_built(
+    tmp_path, monkeypatch, capsys
+):
+    changelog = tmp_path / "CHANGELOG.md"
+    changelog.write_text(CHANGELOG, encoding="utf-8")
+    monkeypatch.setattr(release_notes, "CHANGELOG", changelog)
+    artifacts = tmp_path / "artifacts"
+    artifacts.mkdir()
+    (artifacts / "daubED-0.2.0-linux-x86_64.tar.gz").write_bytes(b"")
+    assert release_notes.main(["v0.2.0", "--artifacts", str(artifacts)]) == 0
+    assert "macOS app" not in capsys.readouterr().out
+    (artifacts / "daubED-0.2.0-macos-arm64.zip").write_bytes(b"")
+    assert release_notes.main(["v0.2.0", "--artifacts", str(artifacts)]) == 0
+    assert "macOS app's Python runtime" in capsys.readouterr().out
+    assert release_notes.main(["v0.2.0", "--artefacts", str(artifacts)]) == 2
+
+
 def test_the_commands_report_through_their_exit_status(tmp_path, monkeypatch, capsys):
     changelog = tmp_path / "CHANGELOG.md"
     changelog.write_text(CHANGELOG, encoding="utf-8")

@@ -346,7 +346,7 @@ def test_the_cpython_section_is_cut_at_its_heading_and_refused_without_it():
 
 
 def test_the_checked_in_cpython_notices_hold_the_section():
-    (path,) = (cl.RUNTIME_WIN32_DIR).glob("cpython-*-incorporated-software.txt")
+    (path,) = (cl.RUNTIME_CPYTHON_DIR).glob("cpython-*-incorporated-software.txt")
     text = path.read_text(encoding="utf-8")
     assert "Licenses and Acknowledgements for Incorporated Software" in text
     assert "expat" in text and "zlib" in text

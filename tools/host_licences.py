@@ -40,9 +40,21 @@ runtime), and `WINDOWS_RUNTIME` names, by exact file name, the texts that
 cover each: the install's own `LICENSE.txt` (PSF licence plus the conditions
 for the files that build redistributes, OpenSSL's and libffi's among them),
 CPython's "incorporated software" notices for the exact version, and
-`MSVC-RUNTIME.txt` for Microsoft's runtime. The last two are checked in under
-`packaging/notices/supplements/runtime-win32/`. A binary the table does not
-name, or one from outside the Python install, is a gap printed by name.
+`MSVC-RUNTIME.txt` for Microsoft's runtime. The notices are checked in under
+`packaging/notices/supplements/runtime-cpython/`, the Microsoft statement
+under `runtime-win32/`. A binary the table does not name, or one from outside
+the Python install, is a gap printed by name.
+
+**macOS works the same way, from `DARWIN_RUNTIME`.** The build interpreter is
+python.org's framework build, whose own files a bundle carries are the
+`Python` library, OpenSSL's two dylibs and the standard library's extension
+modules (any file from the install's `lib-dynload`, since what they link
+statically is CPython's own incorporated software and what they link
+dynamically either comes from `/usr/lib`, which is never bundled, or is a
+bundled dylib that needs its own row). Its `LICENSE.txt` is the plain PSF
+text, and OpenSSL's licence is in the incorporated-software notices, which
+name the macOS installer's copy. A Homebrew-linked interpreter's libraries
+sit outside the install and are gaps by name.
 """
 
 from __future__ import annotations
@@ -58,19 +70,15 @@ from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from pathlib import Path, PurePath
 
-from tools.shared_objects import is_shared_object
+from tools.shared_objects import bundled_shared_object
 
 MANIFEST_NAME = "HOST-LIBRARIES.txt"
 PYTHON_LICENCE_NAME = "python-LICENSE.txt"
 MSVC_RUNTIME_NAME = "MSVC-RUNTIME.txt"
-WINDOWS_PACKAGE = "python.org-runtime"
-WINDOWS_SUPPLEMENTS = (
-    Path(__file__).resolve().parent.parent
-    / "packaging"
-    / "notices"
-    / "supplements"
-    / "runtime-win32"
-)
+RUNTIME_PACKAGE = "python.org-runtime"
+_SUPPLEMENTS = Path(__file__).resolve().parent.parent / "packaging" / "notices" / "supplements"
+CPYTHON_SUPPLEMENTS = _SUPPLEMENTS / "runtime-cpython"
+WINDOWS_SUPPLEMENTS = _SUPPLEMENTS / "runtime-win32"
 #: The section python.org's Windows `LICENSE.txt` adds for the files it ships.
 WINDOWS_LICENCE_HEADING = "Additional Conditions for this Windows binary build"
 _MSVC_RUNTIME_PREFIXES = ("vcruntime140", "msvcp140", "concrt140")
@@ -95,6 +103,16 @@ WINDOWS_RUNTIME: dict[str, tuple[str, ...]] = {
     "vcruntime140_1.dll": (*_RUNTIME, "msvc"),
     **{f"{name}.pyd": _RUNTIME for name in _STDLIB_EXTENSIONS},
 }
+#: The same for a macOS bundle, beside the `lib-dynload` rule. `Python` is
+#: the framework's runtime library; `libpython3.11.dylib` is the install's
+#: symlink to it, should PyInstaller ever collect it by that name.
+DARWIN_RUNTIME: dict[str, tuple[str, ...]] = {
+    "python": _RUNTIME,
+    "libpython3.11.dylib": _RUNTIME,
+    "libssl.3.dylib": _RUNTIME,
+    "libcrypto.3.dylib": _RUNTIME,
+}
+_RUNTIME_TABLES = {"win32": "WINDOWS_RUNTIME", "darwin": "DARWIN_RUNTIME"}
 
 # Quotes, backticks, `;` and `,` fall outside the class, so every quoted form
 # Debian copyright files use ends the name cleanly; a brace list is expanded.
@@ -217,9 +235,10 @@ def _package_texts(package: str, doc_root: Path) -> tuple[dict[str, bytes], list
 
 
 def _manifest(entries: list[tuple[str, str, list[str]]], platform: str = "linux") -> bytes:
+    builds = {"win32": "Windows build", "darwin": "macOS framework build"}
     origin = (
-        f"where it came from ({WINDOWS_PACKAGE}: the python.org Windows build)"
-        if platform == "win32"
+        f"where it came from ({RUNTIME_PACKAGE}: the python.org {builds[platform]})"
+        if platform in builds
         else "the Debian package it came from"
     )
     lines = [
@@ -301,20 +320,11 @@ def _host_collection(
     return files, gaps
 
 
-def python_licence_path(platform: str = sys.platform) -> Path:
-    """Where the running interpreter keeps its licence text. python.org's
-    Windows build has no `Lib/LICENSE.txt`; its text sits at the install's
-    root and adds the conditions for the files that build redistributes."""
-    if platform == "win32":
-        return Path(sys.base_prefix) / "LICENSE.txt"
-    return Path(sysconfig.get_paths()["stdlib"]) / "LICENSE.txt"
-
-
 def cpython_notices_name(version: str) -> str:
     return f"cpython-{version}-incorporated-software.txt"
 
 
-def _windows_texts(kinds: tuple[str, ...], version: str) -> list[str]:
+def _runtime_texts(kinds: tuple[str, ...], version: str) -> list[str]:
     names = {
         "python": PYTHON_LICENCE_NAME,
         "cpython": cpython_notices_name(version),
@@ -323,34 +333,63 @@ def _windows_texts(kinds: tuple[str, ...], version: str) -> list[str]:
     return [names[kind] for kind in kinds]
 
 
-def _windows_collection(
+def _stdlib_subdir(version: str) -> PurePath:
+    # The framework build's stdlib, relative to its prefix: lib/python3.11.
+    return PurePath("lib", "python" + ".".join(version.split(".")[:2]))
+
+
+def _runtime_licence(
+    base_prefix: Path, version: str, platform: str
+) -> tuple[bytes | None, str | None]:
+    # python.org's Windows build has no Lib/LICENSE.txt; its text sits at the
+    # install's root and adds the conditions for the files that build ships.
+    if platform == "win32":
+        path = base_prefix / "LICENSE.txt"
+    else:
+        path = base_prefix / _stdlib_subdir(version) / "LICENSE.txt"
+    if not path.is_file():
+        return None, f"no Python licence text at {path}"
+    data = path.read_bytes()
+    if platform == "win32" and WINDOWS_LICENCE_HEADING.encode() not in data:
+        return None, (
+            f"{path} lacks the section {WINDOWS_LICENCE_HEADING!r}, so it is not"
+            " python.org's Windows licence text and does not cover the runtime it ships"
+        )
+    return data, None
+
+
+def _runtime_kinds(name: str, src: Path, dynload: Path, platform: str) -> tuple[str, ...] | None:
+    if platform == "win32":
+        return WINDOWS_RUNTIME.get(name.lower())
+    if src.parent == dynload:
+        return _RUNTIME
+    return DARWIN_RUNTIME.get(name.lower())
+
+
+def _runtime_collection(
     binaries: Iterable[tuple],
     site_packages: Path,
     base_prefix: Path,
     version: str,
-    supplements: Path = WINDOWS_SUPPLEMENTS,
+    platform: str,
+    cpython_dir: Path = CPYTHON_SUPPLEMENTS,
+    win32_dir: Path = WINDOWS_SUPPLEMENTS,
 ) -> tuple[dict[str, bytes], list[str]]:
-    """The Windows counterpart of `_host_collection`. With no package database
-    to ask, a host binary is covered only when it came from the interpreter's
-    own install and `WINDOWS_RUNTIME` names it; anything else is a gap by name,
-    so a failed build prints the whole inventory at once."""
+    """The Windows and macOS counterpart of `_host_collection`. With no
+    package database to ask, a host binary is covered only when it came from
+    the interpreter's own install and the platform's table names it; anything
+    else is a gap by name, so a failed build prints the whole inventory at
+    once."""
     files: dict[str, bytes] = {}
     gaps: list[str] = []
 
-    python_licence = base_prefix / "LICENSE.txt"
-    if not python_licence.is_file():
-        gaps.append(f"no Python licence text at {python_licence}")
+    licence, gap = _runtime_licence(base_prefix, version, platform)
+    if licence is not None:
+        files[PYTHON_LICENCE_NAME] = licence
     else:
-        data = python_licence.read_bytes()
-        if WINDOWS_LICENCE_HEADING.encode() not in data:
-            gaps.append(
-                f"{python_licence} lacks the section {WINDOWS_LICENCE_HEADING!r}, so it is not"
-                " python.org's Windows licence text and does not cover the runtime it ships"
-            )
-        else:
-            files[PYTHON_LICENCE_NAME] = data
+        gaps.append(gap)
 
-    cpython = supplements / cpython_notices_name(version)
+    cpython = cpython_dir / cpython_notices_name(version)
     if cpython.is_file():
         files[cpython.name] = cpython.read_bytes()
     else:
@@ -358,28 +397,32 @@ def _windows_collection(
             f"no {cpython} for this interpreter; generate it with"
             f" `python tools/collect_licenses.py --regenerate-cpython-notices {version}`"
         )
-    msvc = supplements / MSVC_RUNTIME_NAME
-    if msvc.is_file():
-        files[MSVC_RUNTIME_NAME] = msvc.read_bytes()
-    else:
-        gaps.append(f"no {msvc}")
+    if platform == "win32":
+        msvc = win32_dir / MSVC_RUNTIME_NAME
+        if msvc.is_file():
+            files[MSVC_RUNTIME_NAME] = msvc.read_bytes()
+        else:
+            gaps.append(f"no {msvc}")
 
     base = base_prefix.resolve()
+    dynload = base / _stdlib_subdir(version) / "lib-dynload"
+    table = _RUNTIME_TABLES[platform]
     entries: list[tuple[str, str, list[str]]] = []
     for dest, src in host_binaries(binaries, site_packages):
         name = PurePath(dest).name
-        if not Path(src).resolve().is_relative_to(base):
+        resolved = Path(src).resolve()
+        if not resolved.is_relative_to(base):
             gaps.append(f"{dest} ({src}) is in no wheel and not from the Python install at {base}")
             continue
-        kinds = WINDOWS_RUNTIME.get(name.lower())
+        kinds = _runtime_kinds(name, resolved, dynload, platform)
         if kinds is None:
             gaps.append(
                 f"{dest} ({src}) comes from the Python install but tools/host_licences.py's"
-                " WINDOWS_RUNTIME does not say which texts cover it"
+                f" {table} does not say which texts cover it"
             )
             continue
-        entries.append((dest, WINDOWS_PACKAGE, _windows_texts(kinds, version)))
-    files[MANIFEST_NAME] = _manifest(entries, "win32")
+        entries.append((dest, RUNTIME_PACKAGE, _runtime_texts(kinds, version)))
+    files[MANIFEST_NAME] = _manifest(entries, platform)
     return files, gaps
 
 
@@ -391,9 +434,11 @@ def plan_host_licences(
     if platform == "linux":
         stdlib_dir = Path(sysconfig.get_paths()["stdlib"])
         files, gaps = _host_collection(binaries, site_packages, stdlib_dir)
-    elif platform == "win32":
+    elif platform in _RUNTIME_TABLES:
         version = "{}.{}.{}".format(*sys.version_info[:3])
-        files, gaps = _windows_collection(binaries, site_packages, Path(sys.base_prefix), version)
+        files, gaps = _runtime_collection(
+            binaries, site_packages, Path(sys.base_prefix), version, platform
+        )
     else:
         files, gaps = {}, [f"no host-licence rule for platform {platform!r}"]
     return HostLicences(files, gaps)
@@ -459,12 +504,12 @@ def uncovered_binaries(
         if here == contents:
             subdirs[:] = [d for d in subdirs if d not in _OWN_DIRECTORIES]
         for name in names:
-            if not is_shared_object(name, platform):
-                continue
             path = here / name
             if path.is_symlink() or not path.is_file():
                 continue
             relative = path.relative_to(contents).as_posix()
+            if not bundled_shared_object(path, relative, platform):
+                continue
             if _path_key(relative, platform) not in in_wheels:
                 found.append(relative)
     return sorted(found)

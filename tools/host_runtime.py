@@ -30,6 +30,9 @@ shader compiler) no Qt attribution file covers. The Universal CRT
 (`ucrtbase.dll` and its `api-ms-win-*.dll` forwarders) is part of Windows 10
 and later, so a copy PyInstaller picks up from the build machine is never the
 one that should load.
+
+**macOS leaves nothing out.** PyInstaller never collects a library from
+`/usr/lib` or `/System`, so there is no host copy to drop.
 """
 
 from __future__ import annotations
@@ -55,6 +58,7 @@ LEFT_OUT: dict[str, tuple[str, ...]] = {
         "ucrtbase.dll",
         "api-ms-win-*.dll",
     ),
+    "darwin": (),
 }
 
 

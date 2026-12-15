@@ -114,14 +114,19 @@ WIN32 = 'sys_platform == "win32"'
 NOT_WIN32 = 'sys_platform != "win32"'
 # PyInstaller's (pefile, pywin32-ctypes) and pytest's (colorama) extras.
 WIN32_ONLY = {"colorama", "pefile", "pywin32-ctypes"}
+DARWIN = 'sys_platform == "darwin"'
+# PyInstaller's Mach-O reader, which it requires on macOS only.
+DARWIN_ONLY = {"macholib"}
 
 
 def test_only_the_decided_pins_are_conditional():
     """A marker on a pin leaves that package floating wherever the marker is
     false. PyQt5-Qt5 has one pin per platform (no Windows wheel of 5.15.19
-    exists), and a few packages only Windows installs are pinned for it; any
-    other marker would be a pin that silently does not apply somewhere."""
+    exists), and a few packages only Windows or only macOS installs are
+    pinned for it; any other marker would be a pin that silently does not
+    apply somewhere."""
     conditional = {key for key in _pins() if key[1]}
     expected = {("pyqt5-qt5", NOT_WIN32), ("pyqt5-qt5", WIN32)}
     expected |= {(name, WIN32) for name in WIN32_ONLY}
+    expected |= {(name, DARWIN) for name in DARWIN_ONLY}
     assert conditional == expected

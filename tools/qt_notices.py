@@ -40,7 +40,10 @@ inside strings, so they are parsed with `strict=False`.
 in `lib/libQt5Core.so.5` and ships ICU; Windows' (5.15.2, the last with a
 Windows wheel) keeps it in `bin/Qt5Core.dll`, has no ICU, and carries the
 Microsoft C++ runtime, covered by the `MSVC-RUNTIME.txt` the host-licence
-writer ships. The platform of a regenerate run is read from the wheel's
+writer ships. macOS's has Linux's version, so it shares Linux's notices, and
+keeps Qt in `.framework` bundles (`lib/QtCore.framework/Versions/5/QtCore`)
+with no ICU; its repositories are a subset of Linux's, so a regenerate from
+it is refused. The platform of a regenerate run is read from the wheel's
 `WHEEL` tag, not from the running system, so a Windows wheel unpacked on Linux
 regenerates its own notices:
 
@@ -79,7 +82,7 @@ from tools.collect_licenses import (  # noqa: E402
     wheel_supplement_dir,
 )
 from tools.host_licences import MSVC_RUNTIME_NAME  # noqa: E402
-from tools.shared_objects import is_shared_object  # noqa: E402
+from tools.shared_objects import bundled_shared_object, is_shared_object  # noqa: E402
 
 ICU_TAG = "release-56-1"
 ICU_VERSION = "56.1"
@@ -92,7 +95,11 @@ BUNDLED_SUPPLEMENT = f"{DIST_NAME}-{SUPPLEMENT_NAME}"
 BUNDLED_ICU = f"{DIST_NAME}-{ICU_NAME}"
 #: Always bundled with PyQt5, so its absence means the check looks in the wrong place.
 QT_ANCHOR = "lib/libQt5Core.so.5"
-QT_ANCHORS = {"linux": QT_ANCHOR, "win32": "bin/Qt5Core.dll"}
+QT_ANCHORS = {
+    "linux": QT_ANCHOR,
+    "win32": "bin/Qt5Core.dll",
+    "darwin": "lib/QtCore.framework/Versions/5/QtCore",
+}
 #: Not a Qt repository: ICU's text is fetched from unicode-org, and `icu`
 #: appears on the Repositories line only because its file is written beside.
 ICU_REPO = "icu"
@@ -212,7 +219,54 @@ QT_BINARY_REPOS_WIN32: dict[str, str] = {
     "bin/Qt5WebSockets.dll": "qtwebsockets",
 }
 
-PLATFORM_BINARY_REPOS = {"linux": QT_BINARY_REPOS, "win32": QT_BINARY_REPOS_WIN32}
+#: The macOS wheel's counterparts, relative to `PyQt5/Qt5/`: what PyInstaller's
+#: Qt hook collects for QtCore, QtGui, QtWidgets and QtSvg, and the frameworks
+#: those plugins link (`libqcocoa` brings QtPrintSupport, QtDBus and
+#: QtNetwork). `imageformats/libqpdf.dylib` is absent because the hook drops
+#: it: the QtPdf framework it links is not in the wheel. The same version as
+#: Linux's wheel, so the same checked-in notices cover both.
+QT_BINARY_REPOS_DARWIN: dict[str, str] = {
+    "lib/QtCore.framework/Versions/5/QtCore": "qtbase",
+    "lib/QtDBus.framework/Versions/5/QtDBus": "qtbase",
+    "lib/QtGui.framework/Versions/5/QtGui": "qtbase",
+    "lib/QtNetwork.framework/Versions/5/QtNetwork": "qtbase",
+    "lib/QtPrintSupport.framework/Versions/5/QtPrintSupport": "qtbase",
+    "lib/QtWidgets.framework/Versions/5/QtWidgets": "qtbase",
+    "plugins/generic/libqtuiotouchplugin.dylib": "qtbase",
+    "plugins/imageformats/libqgif.dylib": "qtbase",
+    "plugins/imageformats/libqico.dylib": "qtbase",
+    "plugins/imageformats/libqjpeg.dylib": "qtbase",
+    "plugins/platforms/libqcocoa.dylib": "qtbase",
+    "plugins/platforms/libqminimal.dylib": "qtbase",
+    "plugins/platforms/libqoffscreen.dylib": "qtbase",
+    "plugins/platformthemes/libqxdgdesktopportal.dylib": "qtbase",
+    "plugins/styles/libqmacstyle.dylib": "qtbase",
+    "lib/QtQml.framework/Versions/5/QtQml": "qtdeclarative",
+    "lib/QtQmlModels.framework/Versions/5/QtQmlModels": "qtdeclarative",
+    "lib/QtQuick.framework/Versions/5/QtQuick": "qtdeclarative",
+    "lib/QtSvg.framework/Versions/5/QtSvg": "qtsvg",
+    "plugins/iconengines/libqsvgicon.dylib": "qtsvg",
+    "plugins/imageformats/libqsvg.dylib": "qtsvg",
+    "plugins/imageformats/libqicns.dylib": "qtimageformats",
+    "plugins/imageformats/libqmacheif.dylib": "qtimageformats",
+    "plugins/imageformats/libqmacjp2.dylib": "qtimageformats",
+    "plugins/imageformats/libqtga.dylib": "qtimageformats",
+    "plugins/imageformats/libqtiff.dylib": "qtimageformats",
+    "plugins/imageformats/libqwbmp.dylib": "qtimageformats",
+    "plugins/imageformats/libqwebp.dylib": "qtimageformats",
+    "lib/QtWebSockets.framework/Versions/5/QtWebSockets": "qtwebsockets",
+    "plugins/platforms/libqwebgl.dylib": "qtwebglplugin",
+}
+
+PLATFORM_BINARY_REPOS = {
+    "linux": QT_BINARY_REPOS,
+    "win32": QT_BINARY_REPOS_WIN32,
+    "darwin": QT_BINARY_REPOS_DARWIN,
+}
+#: A platform whose wheel shares its version, and so its notices, with
+#: another's. Regenerating there would rewrite them from a subset of the
+#: repositories, so it is refused and done from that platform's wheel.
+SHARES_NOTICES_WITH = {"darwin": "linux"}
 
 
 def _platform_table(platform: str) -> dict[str, str]:
@@ -236,7 +290,7 @@ def qt_tag(version: str) -> str:
 
 
 def wheel_platform(dist_info: Path) -> str:
-    """`linux` or `win32`, from the `Tag:` lines of a wheel's `WHEEL` file."""
+    """`linux`, `win32` or `darwin`, from the `Tag:` lines of a wheel's `WHEEL` file."""
     wheel = dist_info / "WHEEL"
     tags = [
         line.split(":", 1)[1].strip()
@@ -249,7 +303,9 @@ def wheel_platform(dist_info: Path) -> str:
             return "win32"
         if "linux" in platform_tag:
             return "linux"
-    raise NoticeError(f"{wheel} names no Linux or Windows platform tag: {tags}")
+        if platform_tag.startswith("macosx"):
+            return "darwin"
+    raise NoticeError(f"{wheel} names no Linux, Windows or macOS platform tag: {tags}")
 
 Fetch = Callable[[str], bytes]
 
@@ -462,8 +518,11 @@ def bundled_qt_binaries(contents: Path, platform: str = sys.platform) -> list[st
     for directory, _, names in os.walk(root):
         for name in names:
             path = Path(directory) / name
-            if is_shared_object(name, platform) and not path.is_symlink() and path.is_file():
-                found.append(path.relative_to(root).as_posix())
+            if path.is_symlink() or not path.is_file():
+                continue
+            relative = path.relative_to(root).as_posix()
+            if bundled_shared_object(path, relative, platform):
+                found.append(relative)
     return sorted(found)
 
 
@@ -562,6 +621,13 @@ def regenerate(site_packages: Path, notices_dir: Path, fetch: Fetch = fetch) -> 
         platform = wheel_platform(dist_info)
     except NoticeError as error:
         print(f"qt_notices: {error}")
+        return 1
+    if platform in SHARES_NOTICES_WITH:
+        print(
+            f"qt_notices: the {platform} wheel shares {dist_info.name}'s notices with the"
+            f" {SHARES_NOTICES_WITH[platform]} wheel, whose repositories include its own;"
+            f" regenerate from the {SHARES_NOTICES_WITH[platform]} wheel instead"
+        )
         return 1
     table = _platform_table(platform)
     qt_root = site_packages / "PyQt5" / "Qt5"

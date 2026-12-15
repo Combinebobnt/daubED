@@ -22,6 +22,7 @@ from tools.qt_notices import checked_in_repos, qt_binary_gaps, qt_toc_names  # n
 
 SITE_PACKAGES = Path(sysconfig.get_paths()["purelib"])
 WINDOWS = sys.platform == "win32"
+MACOS = sys.platform == "darwin"
 
 
 def _stop_on_licence_gaps(gaps, when):
@@ -38,7 +39,8 @@ _stop_on_licence_gaps(bundle_gaps(SITE_PACKAGES), "before analysis")
 
 #: Every non-`.py` file the program reads at runtime, listed explicitly.
 #: The third-party licence texts are not among them: they are written into
-#: the finished bundle after `COLLECT`, at the end of this file.
+#: the finished bundle after `COLLECT`, at the end of this file (on macOS,
+#: into the TOC before it; the macOS section below has why).
 #:
 #: Explicit rather than a collect-everything sweep, because the two things
 #: that must never ship are a directory away: the developer's own `addons/`
@@ -96,7 +98,42 @@ _stop_on_licence_gaps(
     "after analysis",
 )
 
-windows_options = {}
+# BUNDLE assembles the .app from the TOC, not from COLLECT's directory, and
+# writing into the .app afterwards would break the ad-hoc signature BUNDLE
+# applies. So on macOS the texts are written into the work directory now and
+# join a.datas, which carries them into both the onedir and the .app.
+macos_floor = None
+if MACOS:
+    import tempfile
+
+    from tools.macho import floor, is_macho
+
+    # The .app declares the highest minimum any bundled binary does; a wheel's
+    # platform tag can understate it.
+    macos_floor, _floor_lines = floor(
+        Path(src) for _, src, kind in a.binaries if kind != "SYMLINK" and is_macho(Path(src))
+    )
+    print("daubed.spec: macOS minimum of each bundled binary's arm64 slice:")
+    for _line in _floor_lines:
+        print(f"daubed.spec:   {_line}")
+    _no_arm64 = [line for line in _floor_lines if line.startswith("no arm64")]
+    if macos_floor is None or _no_arm64:
+        print("daubed.spec: build stopped: a binary has no arm64 slice, or none declares a minimum")
+        raise SystemExit(1)
+    Path(workpath).mkdir(parents=True, exist_ok=True)
+    # A fresh directory per build, so no earlier build's text can ride along.
+    _texts = Path(tempfile.mkdtemp(prefix="third-party-", dir=workpath))
+    _stop_on_licence_gaps(
+        collect_for_bundle(SITE_PACKAGES, _texts) + write_host_licences(host_licences, _texts),
+        "before collection",
+    )
+    a.datas += [
+        (f"third-party/{path.relative_to(_texts).as_posix()}", str(path), "DATA")
+        for path in sorted(_texts.rglob("*"))
+        if path.is_file()
+    ]
+
+platform_options = {}
 if WINDOWS:
     from PyInstaller.utils.win32 import versioninfo
 
@@ -118,7 +155,7 @@ if WINDOWS:
         versioninfo.StringStruct("ProductName", "daubED"),
         versioninfo.StringStruct("ProductVersion", __version__),
     ]
-    windows_options = {
+    platform_options = {
         "icon": str(ICON),
         "version": versioninfo.VSVersionInfo(
             ffi=versioninfo.FixedFileInfo(filevers=_numbers, prodvers=_numbers),
@@ -131,6 +168,10 @@ if WINDOWS:
         # while a run from a terminal or a pipe keeps its stdout.
         "hide_console": "hide-early",
     }
+elif MACOS:
+    # Argv emulation would consume the "Open With" Apple event before Qt
+    # turns it into the QFileOpenEvent ui/file_open_relay.py handles.
+    platform_options = {"argv_emulation": False, "target_arch": "arm64"}
 
 pyz = PYZ(a.pure)
 exe = EXE(
@@ -139,22 +180,63 @@ exe = EXE(
     [],
     exclude_binaries=True,
     name="daubED",
-    # True rather than the GUI convention of False, so that `--self-check`'s
-    # stdout is reliably captured on every platform. The self-check is the
+    # True on Linux and Windows rather than the GUI convention of False, so
+    # that `--self-check`'s stdout is reliably captured: the self-check is the
     # only thing that catches a bundle whose content is silently missing, and
-    # a build that detaches stdout would report nothing at all. On Windows
-    # `hide_console` above keeps a double-clicked launch free of a console.
-    console=True,
-    **windows_options,
+    # a Windows GUI-subsystem build detaches stdout, so it would report
+    # nothing at all. On Windows `hide_console` above keeps a double-clicked
+    # launch free of a console. On macOS True would mark the .app
+    # background-only (`LSBackgroundOnly`: no Dock icon, no menu bar), and a
+    # process started from a shell keeps its stdout there either way.
+    console=not MACOS,
+    **platform_options,
 )
 coll = COLLECT(exe, a.binaries, a.datas, name="daubED")
 
-# COLLECT assembles into a freshly emptied directory on every build, so the
-# texts written here never mix with a previous build's. Beside LICENSE.
-THIRD_PARTY = Path(coll.name) / (coll.contents_directory or "") / "third-party"
-_stop_on_licence_gaps(collect_for_bundle(SITE_PACKAGES, THIRD_PARTY), "after collection")
-# Reuses the post-Analysis ownership result rather than querying dpkg again.
-_stop_on_licence_gaps(write_host_licences(host_licences, THIRD_PARTY), "after collection")
-if WINDOWS:
-    # numpy's wheel carries its own copy of Microsoft's C++ runtime.
-    _stop_on_licence_gaps(msvc_runtime_errors(THIRD_PARTY.parent), "after collection")
+if MACOS:
+    from daubed import __version__
+    from tools.gen_app_icon import write_icns
+
+    ICON = Path(workpath) / "daubED.icns"
+    write_icns(ICON)
+    app = BUNDLE(
+        coll,
+        name="daubED.app",
+        icon=str(ICON),
+        bundle_identifier="io.github.combinebobnt.daubed",
+        version=__version__,
+        info_plist={
+            "NSHighResolutionCapable": True,
+            "NSRequiresAquaSystemAppearance": False,
+            "LSMinimumSystemVersion": macos_floor,
+            # Lists daubED under Finder's "Open With" for the common image
+            # types, without claiming to be their default editor.
+            "CFBundleDocumentTypes": [
+                {
+                    "CFBundleTypeName": "Image",
+                    "CFBundleTypeRole": "Editor",
+                    "LSHandlerRank": "Alternate",
+                    "LSItemContentTypes": [
+                        "public.png",
+                        "public.jpeg",
+                        "com.microsoft.bmp",
+                        "com.compuserve.gif",
+                        "public.tiff",
+                        "org.webmproject.webp",
+                        "com.truevision.tga-image",
+                        "com.microsoft.ico",
+                    ],
+                }
+            ],
+        },
+    )
+else:
+    # COLLECT assembles into a freshly emptied directory on every build, so
+    # the texts written here never mix with a previous build's. Beside LICENSE.
+    THIRD_PARTY = Path(coll.name) / (coll.contents_directory or "") / "third-party"
+    _stop_on_licence_gaps(collect_for_bundle(SITE_PACKAGES, THIRD_PARTY), "after collection")
+    # Reuses the post-Analysis ownership result rather than querying dpkg again.
+    _stop_on_licence_gaps(write_host_licences(host_licences, THIRD_PARTY), "after collection")
+    if WINDOWS:
+        # numpy's wheel carries its own copy of Microsoft's C++ runtime.
+        _stop_on_licence_gaps(msvc_runtime_errors(THIRD_PARTY.parent), "after collection")

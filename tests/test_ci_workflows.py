@@ -313,15 +313,48 @@ def test_the_build_runs_a_linux_and_a_windows_leg_and_the_release_waits_for_both
     runners = [row["runner"] for row in strategy["matrix"]["include"]]
     assert sorted(r.split("-")[0] for r in runners) == ["ubuntu", "windows"]
     assert jobs["build"]["with"]["runner"] == "${{ matrix.runner }}"
-    assert jobs["release"]["needs"] == "build"
+    assert jobs["release"]["needs"] == ["build", "build-macos"]
+    # Waiting on macOS must not mean requiring it: only the required legs
+    # gate the release, and !cancelled() lets it run after a red macOS leg.
+    condition = jobs["release"]["if"]
+    assert "!cancelled()" in condition and "needs.build.result == 'success'" in condition
+    assert "build-macos" not in condition
     assert "continue-on-error" not in jobs["build"]
 
 
-def test_the_windows_build_environment_uses_the_containers_pip():
-    """The clean venv stands in for the Debian container, so the pip that
+def test_the_macos_leg_runs_after_the_suites_and_never_runs_one_itself():
+    """A hosted macOS job is a build and a short start-up check only, and no
+    bundle is built from a tree whose suite is red: so the macOS leg waits
+    for the legs that run it, and skips the suite step itself."""
+    job = _load(GITHUB / "workflows" / "build.yml")["jobs"]["build-macos"]
+    assert job["needs"] == "build"
+    assert job["with"]["runner"].startswith("macos-")
+    assert job["with"]["job-minutes"] <= 30
+    steps = _leg_job()["steps"]
+    suite = [s for s in steps if s.get("uses") == "./.github/actions/suite"]
+    assert suite and all(s.get("if") == "runner.os != 'macOS'" for s in suite)
+    on_macos = [s for s in steps if "macOS" in s.get("if", "") and "!=" not in s["if"]]
+    assert on_macos, "no macOS step found, so this checked nothing"
+    assert not [s for s in on_macos if "pytest" in s.get("run", "")]
+
+
+def test_the_release_warns_when_the_macos_app_is_missing():
+    (step,) = [
+        s
+        for s in _load(GITHUB / "workflows" / "build.yml")["jobs"]["release"]["steps"]
+        if "build-macos" in s.get("if", "")
+    ]
+    assert step["if"] == "needs.build-macos.result != 'success'"
+    assert "::warning::" in step["run"]
+
+
+def test_the_windows_and_macos_build_environments_use_the_containers_pip():
+    """Each clean venv stands in for the Debian container, so the pip that
     resolves it is the same one."""
     container = (ROOT / "packaging" / "container_build.sh").read_text(encoding="utf-8")
     (pinned,) = re.findall(r"^PIP_VERSION=(\S+)$", container, re.M)
-    (step,) = [s for s in _leg_job()["steps"] if "PIP_VERSION" in (s.get("env") or {})]
-    assert step["env"]["PIP_VERSION"] == pinned
-    assert "--only-binary :all:" in step["run"]
+    steps = [s for s in _leg_job()["steps"] if "PIP_VERSION" in (s.get("env") or {})]
+    assert sorted(s["if"] for s in steps) == ["runner.os == 'Windows'", "runner.os == 'macOS'"]
+    for step in steps:
+        assert step["env"]["PIP_VERSION"] == pinned
+        assert "--only-binary :all:" in step["run"]

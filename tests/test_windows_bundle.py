@@ -23,9 +23,9 @@ from tools.host_licences import (
     MANIFEST_NAME,
     MSVC_RUNTIME_NAME,
     PYTHON_LICENCE_NAME,
+    RUNTIME_PACKAGE,
     WINDOWS_LICENCE_HEADING,
-    WINDOWS_PACKAGE,
-    _windows_collection,
+    _runtime_collection,
     cpython_notices_name,
     msvc_runtime_errors,
     parse_manifest,
@@ -128,7 +128,7 @@ def runtime(tmp_path):
 
 def _win_collect(runtime, binaries):
     base, supplements, site = runtime
-    return _windows_collection(binaries, site, base, VERSION, supplements)
+    return _runtime_collection(binaries, site, base, VERSION, "win32", supplements, supplements)
 
 
 def test_covered_runtime_files_land_in_the_manifest_with_their_texts(runtime):
@@ -143,9 +143,9 @@ def test_covered_runtime_files_land_in_the_manifest_with_their_texts(runtime):
     manifest = parse_manifest(files[MANIFEST_NAME].decode())
     cpython = cpython_notices_name(VERSION)
     assert manifest == {
-        "VCRUNTIME140.dll": (WINDOWS_PACKAGE, [PYTHON_LICENCE_NAME, cpython, MSVC_RUNTIME_NAME]),
-        "_ssl.pyd": (WINDOWS_PACKAGE, [PYTHON_LICENCE_NAME, cpython]),
-        "python311.dll": (WINDOWS_PACKAGE, [PYTHON_LICENCE_NAME, cpython]),
+        "VCRUNTIME140.dll": (RUNTIME_PACKAGE, [PYTHON_LICENCE_NAME, cpython, MSVC_RUNTIME_NAME]),
+        "_ssl.pyd": (RUNTIME_PACKAGE, [PYTHON_LICENCE_NAME, cpython]),
+        "python311.dll": (RUNTIME_PACKAGE, [PYTHON_LICENCE_NAME, cpython]),
     }
     assert {PYTHON_LICENCE_NAME, cpython, MSVC_RUNTIME_NAME} <= set(files)
     assert "python.org" in files[MANIFEST_NAME].decode()
@@ -172,7 +172,7 @@ def test_a_licence_text_without_the_windows_conditions_is_a_gap(runtime):
 
 def test_the_incorporated_software_notices_are_required_for_the_exact_version(runtime):
     base, supplements, site = runtime
-    files, gaps = _windows_collection([], site, base, "3.11.10", supplements)
+    files, gaps = _runtime_collection([], site, base, "3.11.10", "win32", supplements, supplements)
     assert len(gaps) == 1
     assert cpython_notices_name("3.11.10") in gaps[0]
     assert "--regenerate-cpython-notices 3.11.10" in gaps[0]
