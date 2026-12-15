@@ -17,17 +17,18 @@
 # the line here from `pip freeze`, and for resvg_py or PyQt5-Qt5 regenerate
 # the notices in the same commit.
 #
-# Complete on Linux only. A package that only Windows or macOS installs
-# (pytest's colorama, for one) floats, and so do pip and setuptools, which the
-# interpreter supplies. PyQt5-Qt5 is left unpinned on Windows because 5.15.19
-# was published with no Windows wheel; no bundle is built there, so no notice
-# has to match.
+# Complete on Linux and Windows, the two platforms a bundle is built on. The
+# Windows-only packages are pinned below behind a marker, and PyQt5-Qt5 has
+# one pin per platform: 5.15.19 was published with no Windows wheel, so
+# Windows takes 5.15.2, and each version has its own checked-in Qt notices.
+# pip and setuptools still float, since the interpreter supplies them.
 
 # requirements.txt
 numpy==2.4.6
 pillow==12.3.0
 PyQt5==5.15.11
 PyQt5-Qt5==5.15.19 ; sys_platform != "win32"
+PyQt5-Qt5==5.15.2 ; sys_platform == "win32"
 PyQt5-sip==12.19.0
 resvg_py==0.5.0
 
@@ -53,3 +54,8 @@ sortedcontainers==2.4.0
 altgraph==0.17.5
 pyinstaller==6.22.2
 pyinstaller-hooks-contrib==2026.7
+
+# Windows only: PyInstaller's and pytest's extra dependencies there.
+colorama==0.4.6 ; sys_platform == "win32"
+pefile==2024.8.26 ; sys_platform == "win32"
+pywin32-ctypes==0.2.3 ; sys_platform == "win32"

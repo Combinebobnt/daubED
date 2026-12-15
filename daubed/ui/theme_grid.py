@@ -150,8 +150,10 @@ class ThemeGrid(QWidget):
         sized = builtin or [cell for cell, _ in cells]
         width = max((cell.sizeHint().width() for cell in sized), default=0)
         for cell, theme in cells:
-            if theme.name in themes.BY_NAME:
+            if theme.name in themes.BY_NAME or cell.sizeHint().width() <= width:
                 continue
+            # Too wide, so the text sets the hint and the rest of it is chrome.
+            # A short name under a wider swatch would overcount it and elide.
             text = cell.property("cellText")
             metrics = cell.fontMetrics()
             chrome = cell.sizeHint().width() - metrics.horizontalAdvance(text)

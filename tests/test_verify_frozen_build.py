@@ -7,6 +7,7 @@ from __future__ import annotations
 import tools.verify_frozen_build as vfb
 from tests.test_collect_licenses import _component, _wheel
 from tools.collect_licenses import (
+    IN_SOURCE_NOTICES_NAME,
     crate_notices_path,
     expected_files,
     render_crate_notices,
@@ -60,11 +61,11 @@ def test_a_wheels_own_licence_is_required_beside_its_crate_notices(tmp_path, mon
     )
     monkeypatch.setattr("tools.collect_licenses.NOTICES_DIR", notices_dir)
     expected = expected_files(site, tmp_path)
-    assert expected == {"rustext-LICENSE", "rustext-1.0-crates.txt"}
+    assert expected == {"rustext-LICENSE", "rustext-1.0-crates.txt", IN_SOURCE_NOTICES_NAME}
 
     # A prefix match on "rustext-" would pass this bundle; the exact names do not.
     third_party = tmp_path / "third-party"
-    _fill(third_party, ["rustext-1.0-crates.txt"])
+    _fill(third_party, ["rustext-1.0-crates.txt", IN_SOURCE_NOTICES_NAME])
     assert missing_licence_texts(third_party, expected) == ["rustext-LICENSE"]
 
 
@@ -99,13 +100,13 @@ def _host_bundle(tmp_path):
 
 def test_wheel_content_and_symlinks_are_not_uncovered(tmp_path):
     contents, site = _host_bundle(tmp_path)
-    assert uncovered_binaries(contents, site) == ["libhost.so.1"]
+    assert uncovered_binaries(contents, site, platform="linux") == ["libhost.so.1"]
 
 
 def test_host_licence_errors_name_each_missing_piece(tmp_path):
     contents, site = _host_bundle(tmp_path)
     third_party = contents / "third-party"
-    uncovered = uncovered_binaries(contents, site)
+    uncovered = uncovered_binaries(contents, site, platform="linux")
 
     # A missing manifest is one entry beside the Python text, not a traceback.
     third_party.mkdir()
@@ -174,7 +175,7 @@ def test_the_qt_check_names_an_unmapped_binary(tmp_path, capsys):
     _fill(contents / "third-party", [])
     (contents / "third-party" / BUNDLED_SUPPLEMENT).write_text("Repositories: qtbase\n")
     _fill(contents / "PyQt5" / "Qt5" / "lib", ["libQt5Core.so.5"])
-    assert vfb._check_qt_notices(executable) == 0
+    assert vfb._check_qt_notices(executable, platform="linux") == 0
     _fill(contents / "PyQt5" / "Qt5" / "plugins" / "sqldrivers", ["libqsqlite.so"])
-    assert vfb._check_qt_notices(executable) == 1
+    assert vfb._check_qt_notices(executable, platform="linux") == 1
     assert "plugins/sqldrivers/libqsqlite.so is bundled" in capsys.readouterr().out

@@ -1,0 +1,16 @@
+Microsoft Visual C++ runtime
+
+This Windows bundle carries files of the Microsoft Visual C++ runtime:
+vcruntime140.dll, vcruntime140_1.dll, msvcp140*.dll and concrt140.dll, under
+their own names or under the hashed names a Python wheel gives its copies
+(numpy.libs/msvcp140-<hash>.dll, for one), wherever they appear in the bundle.
+
+These files are Microsoft Distributable Code, copyright Microsoft Corporation.
+They are redistributed unmodified, only as part of this program, as the Python
+runtime and the Python packages bundled here redistribute them. They are not
+covered by this program's licence or by any other licence in this directory.
+Microsoft's terms for them are in the licence of the Microsoft Visual Studio
+and Visual C++ Redistributable products, on Microsoft's website.
+
+Microsoft's trademarks are used here only to name those files. This program
+does not come from Microsoft and is not endorsed by it.

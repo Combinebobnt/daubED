@@ -84,6 +84,21 @@ def _reference_doc(dialog):
 @pytest.fixture
 def placed(window, tmp_path):
     """An active 8x6 at (4, 6), pinned against a 10x10 reference at (5, 10)."""
+    yield from _place(window, tmp_path)
+
+
+@pytest.fixture
+def themed_placed(qapp, request, tmp_path):
+    """`placed` in a window built after the theme, as the app always is: the
+    bare font is a point larger, and a test that does not theme first measures
+    whichever font an earlier test on its worker left."""
+    from daubed.ui.theme import apply_theme
+
+    apply_theme(qapp)
+    yield from _place(request.getfixturevalue("window"), tmp_path)
+
+
+def _place(window, tmp_path):
     e = _open(
         window,
         tmp_path,
@@ -383,11 +398,11 @@ def test_the_opacity_controls_grey_with_no_reference(placed):
     assert not placed.reference_tint.isEnabled()
 
 
-def test_the_dialog_still_fits_its_default_size(placed):
+def test_the_dialog_still_fits_its_default_size(themed_placed):
     """Control: a fixed-height dummy row added to the layout turns this red."""
-    layout = placed.layout()
+    layout = themed_placed.layout()
     layout.invalidate()
     layout.activate()
-    hint = placed.minimumSizeHint()
+    hint = themed_placed.minimumSizeHint()
     assert hint.width() <= DEFAULT_DIALOG_SIZE[0], hint
     assert hint.height() <= DEFAULT_DIALOG_SIZE[1], hint

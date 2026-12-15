@@ -236,6 +236,8 @@ the `dejavu-fonts` action). `real_message_box` tests are deselected there (a
 shown `QMessageBox` crashes Qt 5.15.2 offscreen on Windows); 25 skip on a
 full run (2026-12-14). Its text measures ~1% wider, so an exact Linux layout
 check may need `WINDOWS_TEXT_MARGIN` (`tests/test_toolbars.py`).
+The Windows build leg's licence texts come from a table, not a package
+database (`tools/host_licences.py`).
 
 `DAUBED_TEST_FILE_OPEN_QUEUE` (`app.py`, read in `main()`) is a different
 kind of seam: a pathsep-joined list of paths `main()` offers to the

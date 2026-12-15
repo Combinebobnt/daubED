@@ -48,9 +48,9 @@ jobs:
       - uses: ./.github/actions/suite
 
   # Windows runs the whole suite on every pull request and dispatch, and a
-  # failure there fails the workflow just as the Linux job's does. The
-  # dependency pins are complete on Linux only, so Windows resolves its own
-  # where a pinned wheel does not exist for it.
+  # failure there fails the workflow just as the Linux job's does. It
+  # installs the same pins, with constraints.txt's win32 lines where a
+  # Linux pin has no Windows wheel.
   windows:
     name: test (windows-2025)
     runs-on: windows-2025

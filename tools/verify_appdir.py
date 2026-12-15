@@ -151,20 +151,20 @@ def third_party_errors(bundled: Path, documented: Path) -> list[str]:
 def host_errors(contents: Path, site_packages: Path) -> list[str]:
     """`verify_frozen_build`'s host licence check, against the onedir copy."""
     return host_licence_errors(
-        contents / "third-party", uncovered_binaries(contents, site_packages)
+        contents / "third-party", uncovered_binaries(contents, site_packages, "linux")
     )
 
 
 def qt_errors(contents: Path) -> list[str]:
     """`verify_frozen_build`'s Qt licence coverage check, against the onedir copy."""
-    return qt_notice_errors(contents)
+    return qt_notice_errors(contents, "linux")
 
 
 def host_runtime_errors(contents: Path) -> list[str]:
     """`verify_frozen_build`'s host runtime check, against the onedir copy."""
     return [
         f"{contents / name} is bundled, which raises the glibc floor"
-        for name in bundled_host_provided(contents)
+        for name in bundled_host_provided(contents, "linux")
     ]
 
 

@@ -29,11 +29,12 @@ from tools.collect_licenses import (
     sbom_crates,
     unmet_licences,
 )
+from tools.qt_notices import BUNDLED_SUPPLEMENT
 
-#: The checked-in notices describe the Linux wheels, so the tests holding them
-#: against the installed one answer only on Linux.
-LINUX_WHEELS = pytest.mark.skipif(
-    sys.platform != "linux", reason="the checked-in notices are for the Linux wheels"
+#: The tests holding the checked-in notices against the installed wheels run
+#: where notices exist for that platform's wheels: Linux and Windows.
+BUILT_WHEELS = pytest.mark.skipif(
+    sys.platform not in ("linux", "win32"), reason="no notices for this platform's wheels"
 )
 
 MIT = b"Copyright (c) 2020 A\n\nPermission is hereby granted, free of charge, to any person\n"
@@ -213,7 +214,7 @@ def test_a_crate_archive_yields_only_its_notice_files():
     assert [path for path, _ in found] == ["LICENSE-MIT", "LICENSES/Apache-2.0.txt", "NOTICE"]
 
 
-@LINUX_WHEELS
+@BUILT_WHEELS
 def test_the_checked_in_notices_cover_the_installed_resvg_py(tmp_path):
     import resvg_py
 
@@ -230,7 +231,9 @@ def _qt_wheel(site: Path, notices_dir: Path, supplied_version: str) -> None:
     _wheel(site, "pyqt5_qt5", "5.15.19")
     directory = notices_dir / "supplements" / "wheels" / f"pyqt5_qt5-{supplied_version}"
     (directory / "extra").mkdir(parents=True)
-    (directory / "QT-THIRD-PARTY.txt").write_text("Repositories: qtbase\n")
+    (directory / "QT-THIRD-PARTY.txt").write_text(
+        "Repositories: icu (ICU 56.1, in ICU-56.1-license.html), qtbase\n"
+    )
     (directory / "ICU-56.1-license.html").write_text("<html>ICU</html>")
     (directory / "extra" / "Apache-2.0.txt").write_text("generator input\n")
 
@@ -255,6 +258,100 @@ def test_a_supplemented_wheel_without_a_directory_for_its_version_is_a_gap(site,
     assert "tools/qt_notices.py --regenerate" in gap
 
 
+def test_a_windows_qt_wheel_needs_no_icu_text_and_keys_its_directory_by_normalised_name(
+    site, tmp_path
+):
+    """The Windows wheel's dist-info is capitalised and ships no ICU; its
+    notices name no `icu`, so only the Qt notices are required."""
+    notices_dir = tmp_path / "notices"
+    dist_info = _wheel(site, "PyQt5_Qt5", "5.15.2")
+    directory = notices_dir / "supplements" / "wheels" / "pyqt5_qt5-5.15.2"
+    assert cl.wheel_supplement_dir(dist_info, notices_dir) == directory
+    directory.mkdir(parents=True)
+    (directory / "QT-THIRD-PARTY.txt").write_text(
+        "Repositories: msvc-runtime (Microsoft's C++ runtime, in MSVC-RUNTIME.txt), qtbase\n"
+    )
+    out = tmp_path / "out"
+    assert collect(site, out, notices_dir) == []
+    assert sorted(p.name for p in out.iterdir()) == [
+        "PyQt5_Qt5-LICENSE",
+        "pyqt5_qt5-QT-THIRD-PARTY.txt",
+    ]
+    # The Qt check reads the bundle under that same name, on any platform.
+    assert (out / BUNDLED_SUPPLEMENT).is_file()
+
+
+def test_notices_naming_icu_still_require_its_text(site, tmp_path):
+    notices_dir = tmp_path / "notices"
+    _qt_wheel(site, notices_dir, "5.15.19")
+    directory = notices_dir / "supplements" / "wheels" / "pyqt5_qt5-5.15.19"
+    (directory / "ICU-56.1-license.html").unlink()
+    (gap,) = collect(site, tmp_path / "out", notices_dir)
+    assert "lacks ICU-56.1-license.html" in gap
+
+
+def test_the_in_source_notices_extract_whole_with_their_copyright_lines():
+    text, gaps = cl.in_source_notices()
+    assert gaps == []
+    decoded = text.decode()
+    assert "Copyright (c) 2011 Ethan Schoonover" in decoded
+    assert "Copyright (c) 2007, 2016 Zach Walker" in decoded
+    assert decoded.count("Permission is hereby granted, free of charge") == 2
+    assert "\n# " not in decoded, "comment markers must be stripped"
+
+
+MIT_BLOCK = """x = 1
+# Copyright (c) 2000 Someone
+#
+# Permission is hereby granted, free of charge, to any person obtaining a
+# copy of this software.
+#
+# USE OR OTHER DEALINGS IN THE SOFTWARE.
+y = 2
+"""
+
+
+def test_a_notice_block_that_changed_shape_is_a_gap():
+    first, last = "Copyright (c) 2000 Someone", "USE OR OTHER DEALINGS IN THE SOFTWARE."
+    text, why = cl.extract_comment_block(MIT_BLOCK, first, last)
+    assert text.splitlines()[0] == first and why == ""
+    assert cl.extract_comment_block(MIT_BLOCK, "Copyright (c) 2001", last)[0] is None
+    without_permission = MIT_BLOCK.replace("Permission is hereby granted, free", "Granted")
+    assert "MIT permission" in cl.extract_comment_block(without_permission, first, last)[1]
+    broken = MIT_BLOCK.replace("#\n# USE", "pass\n# USE")
+    assert "not a comment" in cl.extract_comment_block(broken, first, last)[1]
+
+
+def test_a_listed_notice_whose_block_is_gone_is_a_bundle_gap(monkeypatch, tmp_path):
+    source = tmp_path / "daubed" / "a.py"
+    source.parent.mkdir()
+    source.write_text(MIT_BLOCK)
+    entry = ("daubed/a.py", "A", "Copyright (c) 2000 Someone", "NOT IN THE FILE")
+    monkeypatch.setattr(cl, "IN_SOURCE_NOTICES", (entry,))
+    text, gaps = cl.in_source_notices(tmp_path)
+    assert text is None
+    assert gaps == [
+        "the notice in daubed/a.py cannot be extracted: no line after"
+        " 'Copyright (c) 2000 Someone' holds 'NOT IN THE FILE'"
+    ]
+
+
+def test_the_cpython_section_is_cut_at_its_heading_and_refused_without_it():
+    rst = "Intro\n=====\n\nLicenses and Acknowledgements for Incorporated Software\n====\n\nexpat\n"
+    section = cl.cpython_incorporated_section(rst, "3.11.9")
+    assert "tag v3.11.9" in section
+    assert section.endswith("====\n\nexpat\n") and "Intro" not in section
+    with pytest.raises(ValueError, match="no 'Licenses and Acknowledgements"):
+        cl.cpython_incorporated_section("Intro\n", "3.11.9")
+
+
+def test_the_checked_in_cpython_notices_hold_the_section():
+    (path,) = (cl.RUNTIME_WIN32_DIR).glob("cpython-*-incorporated-software.txt")
+    text = path.read_text(encoding="utf-8")
+    assert "Licenses and Acknowledgements for Incorporated Software" in text
+    assert "expat" in text and "zlib" in text
+
+
 def test_a_supplement_holding_only_generator_input_is_a_gap(site, tmp_path):
     notices_dir = tmp_path / "notices"
     _qt_wheel(site, notices_dir, "5.15.19")
@@ -264,7 +361,7 @@ def test_a_supplement_holding_only_generator_input_is_a_gap(site, tmp_path):
     assert len(collect(site, tmp_path / "out", notices_dir)) == 1
 
 
-@LINUX_WHEELS
+@BUILT_WHEELS
 def test_the_real_venv_has_no_pyqt5_gap():
     import PyQt5
 

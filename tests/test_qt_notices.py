@@ -142,6 +142,9 @@ def test_tree_listing_failures_raise_and_an_empty_repository_is_an_answer():
 def _site(tmp_path, qt=b"Qt 5.15.19 (x86_64", icu=b"\x0056.1\x00") -> Path:
     site = tmp_path / "site-packages"
     (site / "pyqt5_qt5-5.15.19.dist-info").mkdir(parents=True)
+    (site / "pyqt5_qt5-5.15.19.dist-info" / "WHEEL").write_text(
+        "Wheel-Version: 1.0\nTag: py3-none-manylinux2014_x86_64\n"
+    )
     lib = site / "PyQt5" / "Qt5" / "lib"
     lib.mkdir(parents=True)
     (lib / "libQt5Core.so.5").write_bytes(b"\x7fELF" + qt)
@@ -197,15 +200,15 @@ def test_two_installed_copies_of_the_wheel_are_refused(tmp_path):
 def test_binary_gaps_name_an_unmapped_binary_and_an_uncovered_repository():
     known = "plugins/platforms/libqwebgl.so"
     names = [QT_ANCHOR, known, "plugins/sqldrivers/libqsqlite.so"]
-    gaps = qt_binary_gaps(names, {"qtbase"})
+    gaps = qt_binary_gaps(names, {"qtbase"}, platform="linux")
     assert len(gaps) == 2
     assert "libqwebgl.so comes from qtwebglplugin, which the Qt notices do not cover" in gaps[0]
     assert "libqsqlite.so is bundled but tools/qt_notices.py does not say" in gaps[1]
-    assert qt_binary_gaps([QT_ANCHOR, known], {"qtbase", "qtwebglplugin"}) == []
+    assert qt_binary_gaps([QT_ANCHOR, known], {"qtbase", "qtwebglplugin"}, platform="linux") == []
 
 
 def test_finding_no_qtcore_is_a_gap_not_a_pass():
-    (gap,) = qt_binary_gaps([], {"qtbase"})
+    (gap,) = qt_binary_gaps([], {"qtbase"}, platform="linux")
     assert gap.startswith(f"no PyQt5/Qt5/{QT_ANCHOR} among the bundled files")
 
 
@@ -222,7 +225,10 @@ def test_bundled_binaries_skip_symlinks_and_other_files(tmp_path):
     (root / "lib" / "libQt5Core.so").symlink_to("libQt5Core.so.5")
     (root / "translations").mkdir()
     (root / "translations" / "qt_de.qm").write_bytes(b"")
-    assert bundled_qt_binaries(tmp_path) == ["lib/libQt5Core.so.5", "plugins/platforms/libqxcb.so"]
+    assert bundled_qt_binaries(tmp_path, platform="linux") == [
+        "lib/libQt5Core.so.5",
+        "plugins/platforms/libqxcb.so",
+    ]
 
 
 def test_toc_names_skip_root_symlinks_and_non_qt_entries():
@@ -231,20 +237,20 @@ def test_toc_names_skip_root_symlinks_and_non_qt_entries():
         ("libQt5Core.so.5", "PyQt5/Qt5/lib/libQt5Core.so.5", "SYMLINK"),
         ("PyQt5/QtCore.abi3.so", "/site/PyQt5/QtCore.abi3.so", "EXTENSION"),
     ]
-    assert qt_toc_names(toc) == ["lib/libQt5Core.so.5"]
+    assert qt_toc_names(toc, platform="linux") == ["lib/libQt5Core.so.5"]
 
 
 def test_a_bundle_without_its_notices_file_is_one_named_error(tmp_path):
     _qt_bundle(tmp_path, [QT_ANCHOR, "plugins/platforms/libqwebgl.so"])
     third_party = tmp_path / "third-party"
-    errors = qt_notice_errors(tmp_path)
+    errors = qt_notice_errors(tmp_path, platform="linux")
     assert errors[0] == f"{third_party} lacks {BUNDLED_SUPPLEMENT}"
     assert "libQt5Core.so.5 comes from qtbase" in errors[1]
     assert "libqwebgl.so comes from qtwebglplugin" in errors[2]
 
     third_party.mkdir()
     (third_party / BUNDLED_SUPPLEMENT).write_text("Repositories: qtbase, qtwebglplugin\n")
-    assert qt_notice_errors(tmp_path) == []
+    assert qt_notice_errors(tmp_path, platform="linux") == []
 
 
 def test_icu_counts_as_covered_only_with_its_licence_beside_the_notices(tmp_path):
@@ -254,11 +260,11 @@ def test_icu_counts_as_covered_only_with_its_licence_beside_the_notices(tmp_path
     (third_party / BUNDLED_SUPPLEMENT).write_text(
         f"Repositories: icu (ICU 56.1, in {ICU_NAME}), qtbase\n"
     )
-    errors = qt_notice_errors(tmp_path)
+    errors = qt_notice_errors(tmp_path, platform="linux")
     assert errors[0] == f"{third_party} lacks {BUNDLED_ICU}"
     assert "libicuuc.so.56 comes from icu" in errors[1]
     (third_party / BUNDLED_ICU).write_text("<html>ICU</html>")
-    assert qt_notice_errors(tmp_path) == []
+    assert qt_notice_errors(tmp_path, platform="linux") == []
 
 
 def test_the_collector_requires_the_files_this_tool_writes():

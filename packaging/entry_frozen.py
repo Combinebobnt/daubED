@@ -356,10 +356,23 @@ def _smoke() -> int:
     return 0
 
 
+def reconfigure_check_output() -> None:
+    """UTF-8 with escapes for the check modes' output. A frozen Windows exe
+    writing to a pipe would otherwise use the ANSI code page, and one
+    character it cannot encode (in a help-page title or a path) would crash a
+    check instead of letting it report. A stream without `reconfigure`, or
+    none at all, is left alone."""
+    for stream in (sys.stdout, sys.stderr):
+        if stream is not None and hasattr(stream, "reconfigure"):
+            stream.reconfigure(encoding="utf-8", errors="backslashreplace")
+
+
 def main() -> None:
     if "--self-check" in sys.argv:
+        reconfigure_check_output()
         sys.exit(_self_check())
     if "--smoke" in sys.argv:
+        reconfigure_check_output()
         sys.exit(_smoke())
 
     from daubed.app import main as app_main

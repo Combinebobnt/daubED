@@ -102,6 +102,7 @@ def test_the_release_body_is_the_section_then_the_source_footer():
     assert body.startswith("### Added\n\n- A second thing.\n\n---\n")
     assert "The first thing" not in body
     assert "Corresponding source" in body and "constraints.txt" in body
+    assert "Linux" in body and "Windows" in body and "python.org" in body
     assert body.endswith("\n") and not body.endswith("\n\n")
 
 

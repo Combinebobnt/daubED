@@ -18,31 +18,74 @@ bundled binary imports are GLIBCXX_3.4.21, CXXABI_1.3.9 and GCC_4.8.0 (GCC 5
 era), and the expat API it uses dates from expat 2.1. Every glibc 2.35 system
 ships newer of all three. `packaging/build_appimage.sh` prints those maxima on
 every build, so a dependency that starts needing more shows up there.
+
+**On Windows the left-out files are Qt's OpenGL fallbacks and the Universal
+CRT**, for different reasons. PyInstaller's Qt hook always collects ANGLE
+(`libEGL.dll`, `libGLESv2.dll`), its shader compiler (`d3dcompiler_47.dll`)
+and Mesa's software renderer (`opengl32sw.dll`), plus the WebGL platform
+plugin (`qwebgl.dll`). The official Qt 5.15.2 build is `-opengl dynamic`, so
+those load only when something creates a GL context, and daubED creates none;
+keeping them would ship about 25 MB and notices (Mesa and LLVM, Microsoft's
+shader compiler) no Qt attribution file covers. The Universal CRT
+(`ucrtbase.dll` and its `api-ms-win-*.dll` forwarders) is part of Windows 10
+and later, so a copy PyInstaller picks up from the build machine is never the
+one that should load.
 """
 
 from __future__ import annotations
 
+import fnmatch
+import sys
 from collections.abc import Iterable
 from pathlib import Path, PurePath
 
-#: Bundled-name of each library left to the host, matched exactly.
+#: Bundled-name of each library left to the host on Linux, matched exactly.
 HOST_PROVIDED = ("libstdc++.so.6", "libgcc_s.so.1", "libexpat.so.1")
 
+#: Per platform, the bundled file names left out of a frozen build. Linux
+#: matches exactly; Windows matches case-insensitively, with shell patterns.
+LEFT_OUT: dict[str, tuple[str, ...]] = {
+    "linux": HOST_PROVIDED,
+    "win32": (
+        "libEGL.dll",
+        "libGLESv2.dll",
+        "d3dcompiler_47.dll",
+        "opengl32sw.dll",
+        "qwebgl.dll",
+        "ucrtbase.dll",
+        "api-ms-win-*.dll",
+    ),
+}
 
-def without_host_provided(toc: Iterable[tuple]) -> list[tuple]:
+
+def is_left_out(name: str, platform: str = sys.platform) -> bool:
+    """True when a bundled file named `name` is one `platform` leaves out."""
+    if platform not in LEFT_OUT:
+        raise ValueError(f"no left-out list for platform {platform!r}")
+    if platform == "win32":
+        lowered = name.lower()
+        return any(fnmatch.fnmatchcase(lowered, rule.lower()) for rule in LEFT_OUT[platform])
+    return name in LEFT_OUT[platform]
+
+
+def _file_name(dest: str) -> str:
+    return PurePath(dest.replace("\\", "/")).name
+
+
+def without_host_provided(toc: Iterable[tuple], platform: str = sys.platform) -> list[tuple]:
     """`toc`, a PyInstaller TOC of `(dest_name, src_name, typecode)` entries,
-    minus every entry whose destination file is in `HOST_PROVIDED`. The spec
+    minus every entry whose destination file `platform` leaves out. The spec
     filters `a.datas` as well as `a.binaries`: Analysis files a library's
     soname symlink under datas, so one pulled in by its full versioned name
     would bring its `HOST_PROVIDED` name back that way."""
-    return [entry for entry in toc if PurePath(entry[0]).name not in HOST_PROVIDED]
+    return [entry for entry in toc if not is_left_out(_file_name(entry[0]), platform)]
 
 
-def bundled_host_provided(contents: Path) -> list[str]:
-    """Each `HOST_PROVIDED` file found anywhere under a bundle's contents
-    directory, relative to it and sorted; empty means the exclusion held."""
+def bundled_host_provided(contents: Path, platform: str = sys.platform) -> list[str]:
+    """Each left-out file found anywhere under a bundle's contents directory,
+    relative to it and sorted; empty means the exclusion held."""
     return sorted(
-        str(path.relative_to(contents))
+        path.relative_to(contents).as_posix()
         for path in contents.rglob("*")
-        if path.name in HOST_PROVIDED and (path.is_symlink() or path.is_file())
+        if is_left_out(path.name, platform) and (path.is_symlink() or path.is_file())
     )

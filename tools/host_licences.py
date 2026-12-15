@@ -32,21 +32,69 @@ there is the index, one line per bundled host binary:
 
 and is what `tools/verify_frozen_build.py` and `tools/verify_appdir.py`
 check the finished bundle against.
+
+**Windows has no package database, so its texts come from a checked-in
+table.** A host binary there is one of the python.org runtime's own files
+(`python311.dll`, the stdlib `.pyd` modules, OpenSSL, libffi, the Visual C++
+runtime), and `WINDOWS_RUNTIME` names, by exact file name, the texts that
+cover each: the install's own `LICENSE.txt` (PSF licence plus the conditions
+for the files that build redistributes, OpenSSL's and libffi's among them),
+CPython's "incorporated software" notices for the exact version, and
+`MSVC-RUNTIME.txt` for Microsoft's runtime. The last two are checked in under
+`packaging/notices/supplements/runtime-win32/`. A binary the table does not
+name, or one from outside the Python install, is a gap printed by name.
 """
 
 from __future__ import annotations
 
 import csv
 import os
+import posixpath
 import re
 import subprocess
+import sys
 import sysconfig
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
-from pathlib import Path
+from pathlib import Path, PurePath
+
+from tools.shared_objects import is_shared_object
 
 MANIFEST_NAME = "HOST-LIBRARIES.txt"
 PYTHON_LICENCE_NAME = "python-LICENSE.txt"
+MSVC_RUNTIME_NAME = "MSVC-RUNTIME.txt"
+WINDOWS_PACKAGE = "python.org-runtime"
+WINDOWS_SUPPLEMENTS = (
+    Path(__file__).resolve().parent.parent
+    / "packaging"
+    / "notices"
+    / "supplements"
+    / "runtime-win32"
+)
+#: The section python.org's Windows `LICENSE.txt` adds for the files it ships.
+WINDOWS_LICENCE_HEADING = "Additional Conditions for this Windows binary build"
+_MSVC_RUNTIME_PREFIXES = ("vcruntime140", "msvcp140", "concrt140")
+
+_RUNTIME = ("python", "cpython")
+_STDLIB_EXTENSIONS = (
+    "_asyncio", "_bz2", "_ctypes", "_decimal", "_elementtree", "_hashlib", "_lzma",
+    "_msi", "_multiprocessing", "_overlapped", "_queue", "_socket", "_sqlite3", "_ssl",
+    "_uuid", "_zoneinfo", "pyexpat", "select", "unicodedata", "winsound",
+)  # fmt: skip
+#: Lowercased file name of each python.org runtime file a Windows bundle may
+#: carry, to the texts covering it: "python" is the install's LICENSE.txt,
+#: "cpython" the incorporated-software notices, "msvc" MSVC-RUNTIME.txt.
+WINDOWS_RUNTIME: dict[str, tuple[str, ...]] = {
+    "python311.dll": _RUNTIME,
+    "python3.dll": _RUNTIME,
+    "libcrypto-3.dll": _RUNTIME,
+    "libssl-3.dll": _RUNTIME,
+    "libffi-8.dll": _RUNTIME,
+    "sqlite3.dll": _RUNTIME,
+    "vcruntime140.dll": (*_RUNTIME, "msvc"),
+    "vcruntime140_1.dll": (*_RUNTIME, "msvc"),
+    **{f"{name}.pyd": _RUNTIME for name in _STDLIB_EXTENSIONS},
+}
 
 # Quotes, backticks, `;` and `,` fall outside the class, so every quoted form
 # Debian copyright files use ends the name cleanly; a brace list is expanded.
@@ -168,11 +216,16 @@ def _package_texts(package: str, doc_root: Path) -> tuple[dict[str, bytes], list
     return files, gaps
 
 
-def _manifest(entries: list[tuple[str, str, list[str]]]) -> bytes:
+def _manifest(entries: list[tuple[str, str, list[str]]], platform: str = "linux") -> bytes:
+    origin = (
+        f"where it came from ({WINDOWS_PACKAGE}: the python.org Windows build)"
+        if platform == "win32"
+        else "the Debian package it came from"
+    )
     lines = [
         "# Licence texts for the files this bundle carries from the build host rather",
         "# than from a Python wheel. One line per file: its path inside the bundle's",
-        "# contents directory, the Debian package it came from, and the texts in this",
+        f"# contents directory, {origin}, and the texts in this",
         f"# directory that cover it. {PYTHON_LICENCE_NAME} covers the bundled Python",
         "# standard library as a whole.",
     ]
@@ -248,12 +301,117 @@ def _host_collection(
     return files, gaps
 
 
-def plan_host_licences(binaries: Iterable[tuple], site_packages: Path) -> HostLicences:
+def python_licence_path(platform: str = sys.platform) -> Path:
+    """Where the running interpreter keeps its licence text. python.org's
+    Windows build has no `Lib/LICENSE.txt`; its text sits at the install's
+    root and adds the conditions for the files that build redistributes."""
+    if platform == "win32":
+        return Path(sys.base_prefix) / "LICENSE.txt"
+    return Path(sysconfig.get_paths()["stdlib"]) / "LICENSE.txt"
+
+
+def cpython_notices_name(version: str) -> str:
+    return f"cpython-{version}-incorporated-software.txt"
+
+
+def _windows_texts(kinds: tuple[str, ...], version: str) -> list[str]:
+    names = {
+        "python": PYTHON_LICENCE_NAME,
+        "cpython": cpython_notices_name(version),
+        "msvc": MSVC_RUNTIME_NAME,
+    }
+    return [names[kind] for kind in kinds]
+
+
+def _windows_collection(
+    binaries: Iterable[tuple],
+    site_packages: Path,
+    base_prefix: Path,
+    version: str,
+    supplements: Path = WINDOWS_SUPPLEMENTS,
+) -> tuple[dict[str, bytes], list[str]]:
+    """The Windows counterpart of `_host_collection`. With no package database
+    to ask, a host binary is covered only when it came from the interpreter's
+    own install and `WINDOWS_RUNTIME` names it; anything else is a gap by name,
+    so a failed build prints the whole inventory at once."""
+    files: dict[str, bytes] = {}
+    gaps: list[str] = []
+
+    python_licence = base_prefix / "LICENSE.txt"
+    if not python_licence.is_file():
+        gaps.append(f"no Python licence text at {python_licence}")
+    else:
+        data = python_licence.read_bytes()
+        if WINDOWS_LICENCE_HEADING.encode() not in data:
+            gaps.append(
+                f"{python_licence} lacks the section {WINDOWS_LICENCE_HEADING!r}, so it is not"
+                " python.org's Windows licence text and does not cover the runtime it ships"
+            )
+        else:
+            files[PYTHON_LICENCE_NAME] = data
+
+    cpython = supplements / cpython_notices_name(version)
+    if cpython.is_file():
+        files[cpython.name] = cpython.read_bytes()
+    else:
+        gaps.append(
+            f"no {cpython} for this interpreter; generate it with"
+            f" `python tools/collect_licenses.py --regenerate-cpython-notices {version}`"
+        )
+    msvc = supplements / MSVC_RUNTIME_NAME
+    if msvc.is_file():
+        files[MSVC_RUNTIME_NAME] = msvc.read_bytes()
+    else:
+        gaps.append(f"no {msvc}")
+
+    base = base_prefix.resolve()
+    entries: list[tuple[str, str, list[str]]] = []
+    for dest, src in host_binaries(binaries, site_packages):
+        name = PurePath(dest).name
+        if not Path(src).resolve().is_relative_to(base):
+            gaps.append(f"{dest} ({src}) is in no wheel and not from the Python install at {base}")
+            continue
+        kinds = WINDOWS_RUNTIME.get(name.lower())
+        if kinds is None:
+            gaps.append(
+                f"{dest} ({src}) comes from the Python install but tools/host_licences.py's"
+                " WINDOWS_RUNTIME does not say which texts cover it"
+            )
+            continue
+        entries.append((dest, WINDOWS_PACKAGE, _windows_texts(kinds, version)))
+    files[MANIFEST_NAME] = _manifest(entries, "win32")
+    return files, gaps
+
+
+def plan_host_licences(
+    binaries: Iterable[tuple], site_packages: Path, platform: str = sys.platform
+) -> HostLicences:
     """What a frozen build must ship for its host binaries, and every gap.
     `binaries` is PyInstaller's `Analysis.binaries`."""
-    stdlib_dir = Path(sysconfig.get_paths()["stdlib"])
-    files, gaps = _host_collection(binaries, site_packages, stdlib_dir)
+    if platform == "linux":
+        stdlib_dir = Path(sysconfig.get_paths()["stdlib"])
+        files, gaps = _host_collection(binaries, site_packages, stdlib_dir)
+    elif platform == "win32":
+        version = "{}.{}.{}".format(*sys.version_info[:3])
+        files, gaps = _windows_collection(binaries, site_packages, Path(sys.base_prefix), version)
+    else:
+        files, gaps = {}, [f"no host-licence rule for platform {platform!r}"]
     return HostLicences(files, gaps)
+
+
+def msvc_runtime_errors(contents: Path) -> list[str]:
+    """A Microsoft C++ runtime file anywhere in a bundle, wheel content
+    included, needs `MSVC-RUNTIME.txt` beside the other texts: no wheel's own
+    licence file names it (numpy's Windows wheel carries one under a hashed
+    name)."""
+    if (contents / "third-party" / MSVC_RUNTIME_NAME).is_file():
+        return []
+    return [
+        f"{path.relative_to(contents).as_posix()} is a Microsoft C++ runtime file and"
+        f" third-party/{MSVC_RUNTIME_NAME} is missing"
+        for path in sorted(contents.rglob("*"))
+        if path.is_file() and path.name.lower().startswith(_MSVC_RUNTIME_PREFIXES)
+    ]
 
 
 def write_host_licences(plan: HostLicences, out_dir: Path) -> list[str]:
@@ -272,33 +430,42 @@ def write_host_licences(plan: HostLicences, out_dir: Path) -> list[str]:
     return gaps
 
 
-def _record_paths(site_packages: Path) -> set[str]:
+def _path_key(path: str, platform: str) -> str:
+    # Windows names are case-blind, and PyInstaller names a dependency DLL as
+    # the importer spells it (`MSVCP140.dll`), not as the wheel's RECORD does.
+    key = posixpath.normpath(path.replace("\\", "/"))
+    return key.lower() if platform == "win32" else key
+
+
+def _record_paths(site_packages: Path, platform: str = sys.platform) -> set[str]:
     paths: set[str] = set()
     for record in site_packages.glob("*.dist-info/RECORD"):
         with record.open(newline="", encoding="utf-8") as handle:
             for row in csv.reader(handle):
                 if row:
-                    paths.add(os.path.normpath(row[0]))
+                    paths.add(_path_key(row[0], platform))
     return paths
 
 
-def uncovered_binaries(contents: Path, site_packages: Path) -> list[str]:
+def uncovered_binaries(
+    contents: Path, site_packages: Path, platform: str = sys.platform
+) -> list[str]:
     """Shared objects in a bundle's contents directory that no wheel's
     `RECORD` lists, as contents-relative paths. Symlinks are skipped."""
-    in_wheels = _record_paths(site_packages)
+    in_wheels = _record_paths(site_packages, platform)
     found: list[str] = []
     for directory, subdirs, names in os.walk(contents):
         here = Path(directory)
         if here == contents:
             subdirs[:] = [d for d in subdirs if d not in _OWN_DIRECTORIES]
         for name in names:
-            if not (name.endswith(".so") or ".so." in name):
+            if not is_shared_object(name, platform):
                 continue
             path = here / name
             if path.is_symlink() or not path.is_file():
                 continue
             relative = path.relative_to(contents).as_posix()
-            if os.path.normpath(relative) not in in_wheels:
+            if _path_key(relative, platform) not in in_wheels:
                 found.append(relative)
     return sorted(found)
 

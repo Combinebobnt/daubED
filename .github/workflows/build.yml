@@ -1,8 +1,9 @@
 name: build
-# Builds the Linux bundles. Dispatched by hand it stops at the uploaded
-# artifact; on a v* tag it also opens a draft release with the bundles
-# attached. A draft only: publishing it is the maintainer's step, after the
-# downloaded files have been checked.
+# Builds the Linux and Windows bundles. Both are required: a red leg fails
+# the run, and the release waits for both. Dispatched by hand it stops at the
+# uploaded artifacts; on a v* tag it also opens a draft release with the
+# bundles attached. A draft only: publishing it is the maintainer's step,
+# after the downloaded files have been checked.
 on:
   workflow_dispatch:
   push:
@@ -13,11 +14,21 @@ concurrency:
   group: build-${{ github.ref }}
   cancel-in-progress: true
 jobs:
+  # fail-fast off, so a red Windows leg leaves the Linux one to finish and
+  # the other way round: each failure is diagnosed from its own complete log.
   build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-22.04
+            label: linux-x86_64
+          - runner: windows-2025
+            label: windows-x86_64
     uses: ./.github/workflows/build-leg.yml
     with:
-      runner: ubuntu-22.04
-      label: linux-x86_64
+      runner: ${{ matrix.runner }}
+      label: ${{ matrix.label }}
 
   # The only job with a write token, and it runs no third-party action: the
   # release is made with the runner's own gh command.

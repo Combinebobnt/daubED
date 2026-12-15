@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 from PyQt5.QtCore import QPoint, Qt
-from PyQt5.QtGui import QColor, QPalette
+from PyQt5.QtGui import QColor, QFont, QPalette
 from PyQt5.QtTest import QTest
 from PyQt5.QtWidgets import QApplication, QLineEdit, QScrollArea, QVBoxLayout, QWidget
 
@@ -164,6 +164,22 @@ def test_an_ampersand_in_a_custom_name_shows_as_written(qapp):
         cell = grid.cell(f"{themes.USER_PREFIX}rd")
         assert cell.text() == "R&&D"
         assert cell.toolTip() == cell.accessibleName() == "R&D"
+    finally:
+        grid.deleteLater()
+
+
+@pytest.mark.parametrize("point_size", range(7, 17))
+def test_a_name_narrower_than_its_swatch_is_never_elided(qapp, point_size):
+    """The swatch, not the text, sets a short name's hint, so taking the text
+    room from that hint elided it at some sizes only: 7, 10, 13 and 16 pt at
+    96 DPI, and the bare 12 pt at the 100 DPI the offscreen platform reports."""
+    grid = ThemeGrid()
+    try:
+        font = QFont(grid.font())
+        font.setPointSize(point_size)
+        grid.setFont(font)
+        grid.set_rows([("Custom", [(_custom("rd", "R&D"), "R&D")])])
+        assert grid.cell(f"{themes.USER_PREFIX}rd").text() == "R&&D"
     finally:
         grid.deleteLater()
 

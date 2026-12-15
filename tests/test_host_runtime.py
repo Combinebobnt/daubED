@@ -19,7 +19,7 @@ def test_the_filter_drops_each_host_library_by_file_name_and_keeps_the_rest():
         ("libstdc++fs.so", "/usr/lib/x86_64-linux-gnu/libstdc++fs.so", "BINARY"),
     ]
     dropped = [(f"sub/dir/{name}", f"/usr/lib/{name}", "BINARY") for name in HOST_PROVIDED]
-    assert without_host_provided(dropped[:1] + kept + dropped[1:]) == kept
+    assert without_host_provided(dropped[:1] + kept + dropped[1:], platform="linux") == kept
 
 
 @pytest.mark.skipif(sys.platform != "linux", reason="checks a Linux bundle's soname layout")

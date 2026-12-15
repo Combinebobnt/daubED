@@ -171,4 +171,6 @@ The first public version, published as source only.
 - **Build your own.** `packaging/` builds a self-contained Linux folder and
   an AppImage with PyInstaller, on the host or in a pinned Debian 12
   container, carrying the licence texts of the libraries bundled.
+- **Windows download.** A 64-bit Windows build, a zip to extract and run with
+  no Python install, built and start-up checked on a hosted Windows runner.
 - Licensed GPL-3.0-or-later.

@@ -29,12 +29,15 @@ _FOOTER = """\
 ---
 
 **Corresponding source:** the source of this release is the "Source code" \
-archive GitHub attaches to this tag. The Python wheels inside the Linux \
-bundles are the versions pinned in `constraints.txt` at this tag, each \
-installable from PyPI. The libraries those bundles carry from the build \
-system come from the Debian packages, at the versions, listed in the attached \
-`.build-info.txt` file; every bundle holds their licence texts in its \
-`third-party` directory.\
+archive GitHub attaches to this tag. The Python wheels inside the Linux and \
+Windows bundles are the versions pinned in `constraints.txt` at this tag, \
+each installable from PyPI; on Windows that includes Qt itself, the \
+PyQt5-Qt5 5.15.2 wheel pinned for that platform. The libraries the Linux \
+bundles carry from the build system come from the Debian packages, at the \
+versions, listed in their `.build-info.txt` file. The Windows bundle's Python \
+runtime is the python.org build named in its own `.build-info.txt` file. \
+Every bundle holds the licence texts for all of these in its `third-party` \
+directory.\
 """
 
 

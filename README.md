@@ -32,10 +32,18 @@ inventory.
 
 ## Download
 
-Prebuilt builds (Linux x86_64 first) will be attached to the
+Prebuilt builds for Linux x86_64 and 64-bit Windows will be attached to the
 [Releases](https://github.com/Combinebobnt/daubED/releases) page, and will be
 the easiest way to get the program: no Python install needed. None is
 published yet, so for now run it from source, below.
+
+**Windows (UNTESTED!):** Windows 10 or 11, 64-bit. Download
+`daubED-<version>-windows-x86_64.zip`, right-click it and choose Extract All,
+then run `daubED.exe` inside the extracted `daubED` folder. Don't run it from
+inside the zip: Windows would start it without the files beside it. The
+program is not code-signed, so the first start shows "Windows protected your
+PC"; choose More info, then Run anyway. Antivirus software may scan it on
+first start, which can take a few seconds.
 
 ## Run from source
 
@@ -168,9 +176,10 @@ every command's current key, filterable by name or key.
 
 - **Linux:** developed and tested on Debian 12 with Python 3.11. It has also
   been started on a Wayland desktop from the launcher.
-- **Windows:** the test suite runs on Windows Server 2025 in CI, but the
-  program has not been run on a Windows desktop yet. Until it has,
-  treat `LAUNCH_daubED_Windows.bat` as untested.
+- **Windows:** the test suite runs on Windows Server 2025 in CI, and the
+  Windows bundle is built and start-up checked there, but the program has
+  not been run on a Windows desktop yet. Until it has, treat the Windows
+  download and `LAUNCH_daubED_Windows.bat` as untested.
 - **macOS:** never run.
 
 Reports from Windows or macOS are welcome, even ones that only say what
@@ -196,9 +205,12 @@ not part of this checkout.
 
 ## Building a standalone bundle
 
-The packaging scripts build what a release will carry, and you can run them
-yourself, on Linux x86_64 only so far: a self-contained folder and an
-AppImage, neither needing a Python install on the machine that runs it.
+The packaging scripts build what a release will carry. This section covers
+building on Linux x86_64: a self-contained folder and an AppImage, neither
+needing a Python install on the machine that runs it. The Windows bundle is
+built by the `build` workflow on a hosted Windows runner
+(`.github/workflows/build-leg.yml` has the steps); its licence texts for the
+Python runtime come from a checked-in table rather than a package database.
 
 Both need glibc 2.35 or newer where they run: Ubuntu 22.04, Debian 12, or a
 later release of either (or of most other current distributions). RHEL 9 and

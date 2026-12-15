@@ -293,3 +293,35 @@ def test_every_job_is_bounded_and_no_runner_image_floats():
                 assert "timeout-minutes" in job, f"{_relative(path)} job {name}"
         floating = [text for text in _strings(document) if text.endswith("-latest")]
         assert not floating, f"{_relative(path)}: {floating}"
+
+
+def _leg_job() -> dict:
+    return _load(GITHUB / "workflows" / "build-leg.yml")["jobs"]["leg"]
+
+
+def test_the_build_leg_runs_every_step_in_bash():
+    """Windows runners default to PowerShell, where "$TAG" is an empty
+    PowerShell variable: the tag check would fail on the first real tag, which
+    no dispatched run exercises."""
+    assert _leg_job()["defaults"] == {"run": {"shell": "bash"}}
+
+
+def test_the_build_runs_a_linux_and_a_windows_leg_and_the_release_waits_for_both():
+    jobs = _load(GITHUB / "workflows" / "build.yml")["jobs"]
+    strategy = jobs["build"]["strategy"]
+    assert strategy["fail-fast"] is False
+    runners = [row["runner"] for row in strategy["matrix"]["include"]]
+    assert sorted(r.split("-")[0] for r in runners) == ["ubuntu", "windows"]
+    assert jobs["build"]["with"]["runner"] == "${{ matrix.runner }}"
+    assert jobs["release"]["needs"] == "build"
+    assert "continue-on-error" not in jobs["build"]
+
+
+def test_the_windows_build_environment_uses_the_containers_pip():
+    """The clean venv stands in for the Debian container, so the pip that
+    resolves it is the same one."""
+    container = (ROOT / "packaging" / "container_build.sh").read_text(encoding="utf-8")
+    (pinned,) = re.findall(r"^PIP_VERSION=(\S+)$", container, re.M)
+    (step,) = [s for s in _leg_job()["steps"] if "PIP_VERSION" in (s.get("env") or {})]
+    assert step["env"]["PIP_VERSION"] == pinned
+    assert "--only-binary :all:" in step["run"]

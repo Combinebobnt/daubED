@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Runs the frozen build's own two verification modes, checks the bundled
 third-party licence texts for wheels, for host libraries and for the code
-built into the bundled Qt binaries, checks the libraries left to the host
-stayed out, and reports all six.
+built into the bundled Qt binaries, checks the files the build leaves out
+stayed out, and reports every result.
 
     .venv/bin/python3 -m PyInstaller packaging/daubed.spec --noconfirm
     .venv/bin/python3 tools/verify_frozen_build.py
@@ -30,11 +30,18 @@ The Qt licence coverage check also reads the bundle: every shared object under
 that repository must be on the `Repositories:` line of the bundle's own
 `pyqt5_qt5-QT-THIRD-PARTY.txt`.
 
-The host-runtime check fails on any `tools/host_runtime.py` library found in
-the bundle, since one that slipped back in raises the glibc floor silently: the
-build still runs on the machine that made it.
+The host-runtime check fails on any file `tools/host_runtime.py` leaves out
+found in the bundle. On Linux one that slipped back in raises the glibc floor
+silently: the build still runs on the machine that made it. On Windows the
+left-out files are Qt's OpenGL fallbacks and the Universal CRT.
 
-All six checks run even when an earlier one fails, so one invocation shows
+On Windows a seventh check requires `third-party/MSVC-RUNTIME.txt` wherever
+the bundle carries a Microsoft C++ runtime file, wheel content included.
+
+Every platform-dependent check takes the platform as an argument, so each is
+tested on Linux against a Windows-shaped tree too.
+
+All the checks run even when an earlier one fails, so one invocation shows
 every result rather than hiding the later ones behind the first.
 """
 
@@ -49,7 +56,11 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
 from tools.collect_licenses import bundle_gaps, expected_files  # noqa: E402
-from tools.host_licences import host_licence_errors, uncovered_binaries  # noqa: E402
+from tools.host_licences import (  # noqa: E402
+    host_licence_errors,
+    msvc_runtime_errors,
+    uncovered_binaries,
+)
 from tools.host_runtime import bundled_host_provided  # noqa: E402
 from tools.qt_notices import bundled_qt_binaries, qt_notice_errors  # noqa: E402
 
@@ -66,7 +77,15 @@ def bundle_executable() -> Path:
 
 def _run_mode(executable: Path, mode: str) -> int:
     print(f"=== {mode} ===")
-    result = subprocess.run([str(executable), mode], capture_output=True, text=True)
+    # A frozen Windows exe writes its pipe in the ANSI code page; a byte the
+    # decoder cannot read must not crash the check instead of failing it.
+    result = subprocess.run(
+        [str(executable), mode],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="backslashreplace",
+    )
     print(result.stdout)
     if result.stderr:
         print(result.stderr, file=sys.stderr)
@@ -103,10 +122,11 @@ def _check_licence_texts(executable: Path) -> int:
     return 1 if failed else 0
 
 
-def _check_host_licence_texts(executable: Path) -> int:
+def _check_host_licence_texts(executable: Path, platform: str = sys.platform) -> int:
     print("=== host licence texts ===")
     contents = executable.parent / CONTENTS_DIR
-    uncovered = uncovered_binaries(contents, Path(sysconfig.get_paths()["purelib"]))
+    purelib = Path(sysconfig.get_paths()["purelib"])
+    uncovered = uncovered_binaries(contents, purelib, platform)
     errors = host_licence_errors(contents / "third-party", uncovered)
     for error in errors:
         print(f"MISSING  {error}")
@@ -116,27 +136,42 @@ def _check_host_licence_texts(executable: Path) -> int:
     return 1 if errors else 0
 
 
-def _check_qt_notices(executable: Path) -> int:
+def _check_qt_notices(executable: Path, platform: str = sys.platform) -> int:
     print("=== qt licence coverage ===")
     contents = executable.parent / CONTENTS_DIR
-    errors = qt_notice_errors(contents)
+    errors = qt_notice_errors(contents, platform)
     for error in errors:
         print(f"MISSING  {error}")
     if not errors:
-        print(f"OK  qt licence coverage: {len(bundled_qt_binaries(contents))} binaries covered")
+        count = len(bundled_qt_binaries(contents, platform))
+        print(f"OK  qt licence coverage: {count} binaries covered")
     print(f"verify_frozen_build: qt licence coverage {'FAILED' if errors else 'PASSED'}")
     return 1 if errors else 0
 
 
-def _check_host_runtime(executable: Path) -> int:
-    print("=== libraries left to the host ===")
-    bundled = bundled_host_provided(executable.parent / CONTENTS_DIR)
+def _check_host_runtime(executable: Path, platform: str = sys.platform) -> int:
+    windows = platform == "win32"
+    print("=== files left out ===" if windows else "=== libraries left to the host ===")
+    bundled = bundled_host_provided(executable.parent / CONTENTS_DIR, platform)
     for name in bundled:
         print(f"BUNDLED  {name}")
     if not bundled:
-        print("OK  none of the host-provided libraries is bundled")
-    print(f"verify_frozen_build: host runtime {'FAILED' if bundled else 'PASSED'}")
+        what = "files left out" if windows else "host-provided libraries"
+        print(f"OK  none of the {what} is bundled")
+    label = "left-out files" if windows else "host runtime"
+    print(f"verify_frozen_build: {label} {'FAILED' if bundled else 'PASSED'}")
     return 1 if bundled else 0
+
+
+def _check_msvc_runtime(executable: Path) -> int:
+    print("=== microsoft c++ runtime notice ===")
+    errors = msvc_runtime_errors(executable.parent / CONTENTS_DIR)
+    for error in errors:
+        print(f"MISSING  {error}")
+    if not errors:
+        print("OK  every Microsoft C++ runtime file is covered")
+    print(f"verify_frozen_build: msvc runtime {'FAILED' if errors else 'PASSED'}")
+    return 1 if errors else 0
 
 
 def main() -> int:
@@ -152,11 +187,12 @@ def main() -> int:
     host_licences = _check_host_licence_texts(executable)
     qt_notices = _check_qt_notices(executable)
     host_runtime = _check_host_runtime(executable)
+    msvc_runtime = _check_msvc_runtime(executable) if sys.platform == "win32" else 0
 
     total = sum(f.stat().st_size for f in executable.parent.rglob("*") if f.is_file())
     print(f"Bundle size: {total / (1024 * 1024):.1f} MiB ({executable.parent})")
 
-    failed = (self_check, smoke, licences, host_licences, qt_notices, host_runtime)
+    failed = (self_check, smoke, licences, host_licences, qt_notices, host_runtime, msvc_runtime)
     return 1 if any(failed) else 0
 
 

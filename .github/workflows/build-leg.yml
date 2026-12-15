@@ -1,7 +1,7 @@
 name: build-leg
-# One platform's build leg: test, freeze, verify, package, upload. Only Linux
-# has a leg today. It stays a reusable workflow so that a second platform is a
-# matrix row in build.yml plus steps guarded by runner.os here.
+# One platform's build leg: test, freeze, verify, package, upload. build.yml
+# runs it once per matrix row, Linux and Windows; a step only one platform
+# needs is guarded by runner.os.
 on:
   workflow_call:
     inputs:
@@ -18,8 +18,18 @@ jobs:
   leg:
     runs-on: ${{ inputs.runner }}
     timeout-minutes: 150
+    # Bash on every platform: Windows would otherwise run each step in
+    # PowerShell, where "$TAG" is an empty PowerShell variable rather than the
+    # environment variable, and the tag check would fail on the first real tag.
+    defaults:
+      run:
+        shell: bash
     env:
       LABEL: ${{ inputs.label }}
+      # As in the test workflow: a native crash on Windows costs one worker,
+      # and xdist's default cap would end the run before its summary names
+      # every failure. Keyed on the input, since job env cannot read runner.
+      PYTEST_ADDOPTS: ${{ startsWith(inputs.runner, 'windows') && '--max-worker-restart=200' || '' }}
     steps:
       - uses: actions/checkout@v5
         with:
@@ -32,7 +42,6 @@ jobs:
           cache-dependency-path: constraints.txt
 
       - name: Compute version
-        shell: bash
         run: echo "VERSION=$(python -c 'import daubed; print(daubed.__version__)')" >> "$GITHUB_ENV"
 
       # Before any test or build minutes are spent, so a mistyped or premature
@@ -51,6 +60,12 @@ jobs:
 
       - uses: ./.github/actions/freedoom-iwad
         if: runner.os == 'Linux'
+
+      # It sets QT_QPA_FONTDIR for every later step, and is left that way for
+      # the frozen checks too: Windows' offscreen platform finds no system
+      # fonts without it, and the windows platform plugin ignores it.
+      - uses: ./.github/actions/dejavu-fonts
+        if: runner.os == 'Windows'
 
       # A bundle is never built from a tree whose public suite is red. Tests
       # only: ruff (the Lint step and tests/test_lint.py) runs in the test
@@ -86,6 +101,45 @@ jobs:
         if: runner.os == 'Linux'
         run: bash packaging/collect_release.sh "$LABEL"
 
+      # Windows has no container to build in, so a fresh venv stands in for
+      # it, made the way packaging/container_build.sh makes its own: the
+      # collector ships the licence of every installed distribution, and the
+      # test interpreter also holds pytest, ruff and the rest. Wheels only,
+      # with the same pip.
+      - name: Make the clean build environment
+        if: runner.os == 'Windows'
+        env:
+          PIP_VERSION: '26.2.1'
+        run: |
+          python -m venv build-venv
+          build-venv/Scripts/python -m pip install --upgrade "pip==$PIP_VERSION"
+          build-venv/Scripts/python -m pip install --only-binary :all: -c constraints.txt \
+            -r requirements.txt -r packaging/requirements-build.txt
+
+      - name: Freeze the bundle
+        if: runner.os == 'Windows'
+        run: build-venv/Scripts/python -m PyInstaller packaging/daubed.spec --noconfirm
+
+      # Self-check, offscreen smoke, every licence check, the Microsoft
+      # runtime statement and the left-out files, all reported in one run.
+      - name: Verify the frozen build
+        if: runner.os == 'Windows'
+        run: build-venv/Scripts/python tools/verify_frozen_build.py
+
+      # The real platform plugin, with the OpenGL fallback files left out.
+      - name: Start the frozen build on the Windows platform plugin
+        if: runner.os == 'Windows'
+        timeout-minutes: 3
+        env:
+          QT_QPA_PLATFORM: windows
+        run: dist/daubED/daubED.exe --smoke
+
+      - name: Collect the release files and check the final archive
+        if: runner.os == 'Windows'
+        env:
+          PYTHON: build-venv/Scripts/python
+        run: bash packaging/collect_release_windows.sh "$LABEL"
+
       # One flat folder: download-artifact keeps each artifact's inner layout,
       # and the release job attaches artifacts/* only.
       - uses: actions/upload-artifact@v6
@@ -94,3 +148,29 @@ jobs:
           path: release/
           if-no-files-found: error
           retention-days: 14
+
+      # Everything a failed Windows leg needs to be diagnosed in one round:
+      # the interpreter and its licence files, what the bundle holds, and
+      # what the analysis found, which exists even when the spec stopped
+      # before writing dist/. A report only: it never fails the leg.
+      - name: Windows build diagnostics
+        if: always() && runner.os == 'Windows'
+        continue-on-error: true
+        run: |
+          build-venv/Scripts/python - <<'EOF' || true
+          import pathlib, sys
+          base = pathlib.Path(sys.base_prefix)
+          print("sys.version:", sys.version)
+          print("sys.base_prefix:", base)
+          for rel in ("LICENSE.txt", "Lib/LICENSE.txt"):
+              print(f"{rel} exists:", (base / rel).is_file())
+          dist = pathlib.Path("dist/daubED")
+          if dist.is_dir():
+              for path in sorted(dist.rglob("*")):
+                  if path.suffix.lower() in (".dll", ".pyd", ".exe"):
+                      print(f"{path.stat().st_size:>12}  {path.relative_to(dist).as_posix()}")
+          else:
+              print("no dist/daubED")
+          EOF
+          cat build/daubed/Analysis-00.toc || true
+          cat build/daubed/warn-daubed.txt || true

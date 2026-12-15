@@ -32,17 +32,27 @@ def _lines(path: Path) -> list[str]:
     return [line for line in stripped if line]
 
 
-def _pins() -> dict[str, tuple[str, str]]:
-    """Normalised name to `(version, marker)` for every constraints line."""
-    pins: dict[str, tuple[str, str]] = {}
+def _pins() -> dict[tuple[str, str], str]:
+    """`(normalised name, marker)` to version for every constraints line. A
+    name may appear once per marker, which is how one package gets a pin per
+    platform."""
+    pins: dict[tuple[str, str], str] = {}
     for line in _lines(CONSTRAINTS):
         requirement, _, marker = (part.strip() for part in line.partition(";"))
         match = _PIN_RE.match(requirement)
         assert match is not None, f"constraints.txt line is not an exact pin: {line!r}"
-        name = _normalise(match.group("name"))
-        assert name not in pins, f"constraints.txt pins {name} twice"
-        pins[name] = (match.group("version"), marker)
+        key = (_normalise(match.group("name")), marker)
+        assert key not in pins, f"constraints.txt pins {key} twice"
+        pins[key] = match.group("version")
     return pins
+
+
+def _versions(pins: dict[tuple[str, str], str]) -> dict[str, set[str]]:
+    """Normalised name to every version pinned for it, across markers."""
+    versions: dict[str, set[str]] = {}
+    for (name, _), version in pins.items():
+        versions.setdefault(name, set()).add(version)
+    return versions
 
 
 def _requirements(path: Path) -> dict[str, str]:
@@ -56,7 +66,7 @@ def _versioned_stem(stem: str) -> tuple[str, str]:
 
 
 def test_every_requirement_has_a_pin():
-    pins = _pins()
+    pins = _versions(_pins())
     for path in REQUIREMENT_FILES:
         unpinned = sorted(set(_requirements(path)) - set(pins))
         assert not unpinned, f"{path.name} asks for {unpinned}, which constraints.txt does not pin"
@@ -65,14 +75,14 @@ def test_every_requirement_has_a_pin():
 def test_a_requirement_pinned_in_its_own_file_has_the_same_pin_here():
     """PyInstaller is pinned where it is asked for; two pins that disagree
     make an install with both files unsatisfiable."""
-    pins = _pins()
+    pins = _versions(_pins())
     own_pins = 0
     for path in REQUIREMENT_FILES:
         for name, line in _requirements(path).items():
             match = _PIN_RE.match(line)
             if match is not None:
                 own_pins += 1
-                assert pins[name][0] == match.group("version"), f"{path.name}: {line}"
+                assert pins[name] == {match.group("version")}, f"{path.name}: {line}"
     assert own_pins, "no requirement file pins anything, so this compared nothing"
 
 
@@ -83,17 +93,35 @@ def test_the_pins_match_the_versions_the_checked_in_notices_were_made_for():
     stems = [path.name.removesuffix("-crates.txt") for path in NOTICES.glob("*-crates.txt")]
     stems += [path.name for path in (NOTICES / "supplements" / "wheels").iterdir()]
     assert stems, "no versioned notices found, so this compared nothing"
-    pins = _pins()
+    pins = _versions(_pins())
     for stem in stems:
         name, version = _versioned_stem(stem)
         assert name in pins, f"the notices cover {stem}, which constraints.txt does not pin"
-        assert pins[name][0] == version, f"notices are for {stem}, the pin is {pins[name][0]}"
+        assert version in pins[name], f"notices are for {stem}, the pins are {sorted(pins[name])}"
 
 
-def test_only_the_qt_wheel_pin_is_conditional():
+def test_every_qt_wheel_pin_has_its_checked_in_notices():
+    """The other direction: a platform's Qt pin with no notices directory of
+    its version stops that platform's freeze."""
+    wheels = {path.name for path in (NOTICES / "supplements" / "wheels").iterdir()}
+    qt_pins = [version for (name, _), version in _pins().items() if name == "pyqt5-qt5"]
+    assert len(qt_pins) == 2
+    for version in qt_pins:
+        assert f"pyqt5_qt5-{version}" in wheels, f"no Qt notices for the {version} pin"
+
+
+WIN32 = 'sys_platform == "win32"'
+NOT_WIN32 = 'sys_platform != "win32"'
+# PyInstaller's (pefile, pywin32-ctypes) and pytest's (colorama) extras.
+WIN32_ONLY = {"colorama", "pefile", "pywin32-ctypes"}
+
+
+def test_only_the_decided_pins_are_conditional():
     """A marker on a pin leaves that package floating wherever the marker is
-    false. One is deliberate (no Windows wheel of that Qt build exists); a
-    second would be a pin that silently does not apply somewhere."""
-    conditional = {name: marker for name, (_, marker) in _pins().items() if marker}
-    assert list(conditional) == ["pyqt5-qt5"]
-    assert "win32" in conditional["pyqt5-qt5"]
+    false. PyQt5-Qt5 has one pin per platform (no Windows wheel of 5.15.19
+    exists), and a few packages only Windows installs are pinned for it; any
+    other marker would be a pin that silently does not apply somewhere."""
+    conditional = {key for key in _pins() if key[1]}
+    expected = {("pyqt5-qt5", NOT_WIN32), ("pyqt5-qt5", WIN32)}
+    expected |= {(name, WIN32) for name in WIN32_ONLY}
+    assert conditional == expected

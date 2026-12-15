@@ -48,6 +48,21 @@ ship beside its own licence; a listed wheel missing any of them for its
 installed version is a gap, so an upgrade stops the build until
 `tools/qt_notices.py --regenerate` is rerun and reviewed. Nothing else there
 ships: `extra/` is generator input.
+
+**Some notices live in daubED's own source, as comments**, beside code or
+colours adapted from an MIT-licensed project. Bytecode drops comments, so a
+bundle would otherwise carry the adapted work without its notice.
+`IN_SOURCE_NOTICES` names each block, and every bundle gets them, uncommented,
+in `daubed-in-source-notices.txt`. A block whose copyright line or MIT
+permission sentence cannot be found is a gap, so an edited comment stops the
+build rather than shipping a truncated notice.
+
+**The CPython notices a Windows bundle needs are generated, per version**, from
+the "Licenses and Acknowledgements for Incorporated Software" section of
+CPython's `Doc/license.rst` at the interpreter's release tag
+(`tools/host_licences.py` has why):
+
+    .venv/bin/python3 tools/collect_licenses.py --regenerate-cpython-notices 3.11.9
 """
 
 from __future__ import annotations
@@ -66,6 +81,27 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_SITE_PACKAGES = ROOT / ".venv" / "lib" / "python3.11" / "site-packages"
 NOTICES_DIR = ROOT / "packaging" / "notices"
+RUNTIME_WIN32_DIR = NOTICES_DIR / "supplements" / "runtime-win32"
+IN_SOURCE_NOTICES_NAME = "daubed-in-source-notices.txt"
+#: Comment blocks in daubed's source that carry a third-party notice:
+#: (file, what it covers, the block's first line, its last line).
+IN_SOURCE_NOTICES = (
+    (
+        "daubed/ui/themes.py",
+        "The Solarized colour palette, used by the Solarized themes",
+        "Copyright (c) 2011 Ethan Schoonover",
+        "USE OR OTHER DEALINGS IN THE SOFTWARE.",
+    ),
+    (
+        "daubed/core/gradient_map.py",
+        "The channel formulas of pdn-gradientmapping, used by Gradient Map",
+        "Copyright (c) 2007, 2016 Zach Walker",
+        "USE OR OTHER DEALINGS IN THE SOFTWARE.",
+    ),
+)
+_MIT_PERMISSION = "permission is hereby granted, free of charge"
+_CPYTHON_LICENSE_URL = "https://raw.githubusercontent.com/python/cpython/v{version}/Doc/license.rst"
+_CPYTHON_SECTION = "Licenses and Acknowledgements for Incorporated Software"
 
 _LICENCE_FILE_RE = re.compile(r"^(LICENSE|LICENCE|COPYING)([._-].*)?$", re.IGNORECASE)
 # A crate's top-level notice files; NOTICE matters because Apache-2.0 4(d)
@@ -138,8 +174,12 @@ def _licence_from_metadata(dist_info: Path) -> str | None:
     return None
 
 
-def _normalise(name: str) -> str:
+def normalise_name(name: str) -> str:
+    """As pip compares names: `PyQt5_Qt5` and `pyqt5-qt5` are one project."""
     return re.sub(r"[-_.]+", "-", name).lower()
+
+
+_normalise = normalise_name
 
 
 def _requirement(text: str) -> tuple[str, set[str]]:
@@ -242,8 +282,33 @@ def crate_notices_path(dist_info: Path, notices_dir: Path) -> Path:
 
 
 def wheel_supplement_dir(dist_info: Path, notices_dir: Path) -> Path:
-    """Under `wheels/` so a crate and a wheel of one name never share a directory."""
-    return notices_dir / "supplements" / "wheels" / dist_info.name.removesuffix(".dist-info")
+    """Under `wheels/` so a crate and a wheel of one name never share a
+    directory. Named from the normalised name, `_`-joined, and the version, so
+    the Windows wheel's `PyQt5_Qt5-5.15.2.dist-info` and Linux's lowercase
+    `pyqt5_qt5-5.15.19.dist-info` land in directories named alike."""
+    name, version = dist_info.name.removesuffix(".dist-info").rsplit("-", 1)
+    directory = f"{_normalise(name).replace('-', '_')}-{version}"
+    return notices_dir / "supplements" / "wheels" / directory
+
+
+def required_supplements(name: str, directory: Path) -> tuple[str, ...]:
+    """The files `directory` must hold for wheel `name`: ICU's text only when
+    the notices file's `Repositories:` line names `icu` (no Windows wheel ships
+    ICU)."""
+    required = KNOWN_SUPPLEMENTED[name]
+    notices = directory / required[0]
+    if name == "pyqt5-qt5" and notices.is_file():
+        repositories = next(
+            (
+                line
+                for line in notices.read_text("utf-8", errors="replace").splitlines()
+                if line.startswith("Repositories: ")
+            ),
+            "",
+        )
+        if not re.search(r"(?:^|[ ,])icu(?: \(|,|$)", repositories.removeprefix("Repositories: ")):
+            return tuple(f for f in required if not f.startswith("ICU-"))
+    return required
 
 
 def _uncovered_crates(dist_info: Path, notices_dir: Path) -> list[str]:
@@ -309,7 +374,7 @@ def _collection(
             )
         if _normalise(name) in KNOWN_SUPPLEMENTED:
             supplement = wheel_supplement_dir(dist_info, notices_dir)
-            required = KNOWN_SUPPLEMENTED[_normalise(name)]
+            required = required_supplements(_normalise(name), supplement)
             missing = [f for f in required if not (supplement / f).is_file()]
             if missing:
                 version = dist_info.name.removesuffix(".dist-info").rsplit("-", 1)[1]
@@ -319,8 +384,12 @@ def _collection(
                     "version; run tools/qt_notices.py --regenerate and review the diff"
                 )
             else:
+                # Named from the normalised name, as the Qt check looks them up,
+                # so the Windows wheel's capitalised dist-info is found by name,
+                # not only because NTFS ignores case.
+                stem = _normalise(name).replace("-", "_")
                 for file_name in required:
-                    add(f"{name}-{file_name}", (supplement / file_name).read_bytes())
+                    add(f"{stem}-{file_name}", (supplement / file_name).read_bytes())
         texts = _licence_files(dist_info)
         if texts:
             for source in texts:
@@ -354,11 +423,63 @@ def _write(files: dict[str, bytes], out_dir: Path) -> None:
         (out_dir / destination).write_bytes(data)
 
 
+def extract_comment_block(source: str, first: str, last: str) -> tuple[str | None, str]:
+    """The comment block of `source` from the line holding `first` to the one
+    holding `last`, with the comment markers removed, or `None` and why."""
+    lines = source.splitlines()
+    start = next((i for i, line in enumerate(lines) if first in line), None)
+    if start is None:
+        return None, f"no line holds {first!r}"
+    end = next((i for i in range(start, len(lines)) if last in lines[i]), None)
+    if end is None:
+        return None, f"no line after {first!r} holds {last!r}"
+    block: list[str] = []
+    for line in lines[start : end + 1]:
+        stripped = line.strip()
+        if not stripped.startswith("#"):
+            return None, f"the block from {first!r} is broken by a line that is not a comment"
+        block.append(stripped[1:].removeprefix(" "))
+    text = "\n".join(block)
+    if "copyright" not in block[0].lower():
+        return None, f"its first line {block[0]!r} is not a copyright line"
+    if _MIT_PERMISSION not in " ".join(text.lower().split()):
+        return None, "it lacks the MIT permission sentence"
+    return text, ""
+
+
+def in_source_notices(root: Path = ROOT) -> tuple[bytes | None, list[str]]:
+    """The text of `IN_SOURCE_NOTICES_NAME`, and a gap for each block that
+    cannot be extracted whole."""
+    parts = [
+        "Third-party notices carried in daubED's own source code, as comments,",
+        "beside the work adapted from each project. Copied out here because a",
+        "built program does not keep its source comments.",
+        "",
+    ]
+    gaps: list[str] = []
+    for relative, covers, first, last in IN_SOURCE_NOTICES:
+        path = root / relative
+        if not path.is_file():
+            gaps.append(f"{relative} is listed in IN_SOURCE_NOTICES but does not exist")
+            continue
+        text, why = extract_comment_block(path.read_text("utf-8"), first, last)
+        if text is None:
+            gaps.append(f"the notice in {relative} cannot be extracted: {why}")
+            continue
+        parts += [f"==== {covers} ({relative}) ====", "", text, ""]
+    return (None if gaps else "\n".join(parts).encode()), gaps
+
+
 def _bundle_collection(site_packages: Path, root: Path) -> tuple[dict[str, bytes], list[str]]:
     # The one path a frozen build, the CLI and the verifier share, so they
     # cannot disagree on what a bundle holds: dev-only wheels exempt.
     exempt = dev_only_distributions(site_packages, root)
-    return _collection(site_packages, NOTICES_DIR, exempt, KNOWN_CRATE_LINKING)
+    files, gaps = _collection(site_packages, NOTICES_DIR, exempt, KNOWN_CRATE_LINKING)
+    # Always this checkout's sources: `root` only relocates the requirement files.
+    notices, notice_gaps = in_source_notices(ROOT)
+    if notices is not None:
+        files[IN_SOURCE_NOTICES_NAME] = notices
+    return files, gaps + notice_gaps
 
 
 def bundle_gaps(site_packages: Path, root: Path = ROOT) -> list[str]:
@@ -513,6 +634,47 @@ def regenerate_crate_notices(
     return status
 
 
+def cpython_incorporated_section(license_rst: str, version: str) -> str:
+    """The incorporated-software section of CPython's `Doc/license.rst`, with
+    a header saying where it came from. Raises when the heading is missing,
+    which is what a restructured document looks like."""
+    lines = license_rst.splitlines()
+    start = next((i for i, line in enumerate(lines) if line.strip() == _CPYTHON_SECTION), None)
+    if start is None:
+        raise ValueError(f"Doc/license.rst at v{version} has no {_CPYTHON_SECTION!r} section")
+    header = [
+        f"Notices for software incorporated in CPython {version}, which this bundle's",
+        "Python runtime (python3XX.dll and the standard library's extension modules)",
+        "is built from. This is the section of that name from CPython's",
+        f"Doc/license.rst at tag v{version}, github.com/python/cpython.",
+        "Generated by tools/collect_licenses.py --regenerate-cpython-notices.",
+        "",
+    ]
+    return "\n".join(header + lines[start:]).rstrip() + "\n"
+
+
+def regenerate_cpython_notices(version: str, out_dir: Path = RUNTIME_WIN32_DIR) -> int:
+    if not re.fullmatch(r"3\.[0-9]+\.[0-9]+", version):
+        print(f"collect_licenses: {version!r} is not a CPython release number like 3.11.9")
+        return 2
+    url = _CPYTHON_LICENSE_URL.format(version=version)
+    request = urllib.request.Request(url, headers={"User-Agent": "daubED-collect-licenses"})
+    with urllib.request.urlopen(request, timeout=60) as response:
+        text = response.read().decode("utf-8")
+    try:
+        section = cpython_incorporated_section(text, version)
+    except ValueError as error:
+        print(f"collect_licenses: {error}")
+        return 1
+    out_dir.mkdir(parents=True, exist_ok=True)
+    path = out_dir / f"cpython-{version}-incorporated-software.txt"
+    staged = path.with_name(path.name + ".tmp")
+    staged.write_text(section, encoding="utf-8", newline="\n")
+    os.replace(staged, path)
+    print(f"collect_licenses: wrote {path}")
+    return 0
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--site-packages", type=Path, default=None)
@@ -528,7 +690,15 @@ def main() -> int:
         action="store_true",
         help=f"fetch linked crates' notices from crates.io into {NOTICES_DIR.relative_to(ROOT)}",
     )
+    parser.add_argument(
+        "--regenerate-cpython-notices",
+        metavar="X.Y.Z",
+        help="fetch CPython X.Y.Z's incorporated-software notices into "
+        f"{RUNTIME_WIN32_DIR.relative_to(ROOT)}",
+    )
     args = parser.parse_args()
+    if args.regenerate_cpython_notices:
+        return regenerate_cpython_notices(args.regenerate_cpython_notices)
     if args.out is None and not args.regenerate_crate_notices:
         parser.error("--out is required")
 
