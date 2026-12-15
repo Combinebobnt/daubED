@@ -14,6 +14,7 @@ import sys
 
 import numpy as np
 import pytest
+from PyQt5 import sip
 from PyQt5.QtCore import QEvent, QPoint, Qt
 from PyQt5.QtGui import QFontMetrics, QKeySequence, QPalette, QTextDocument
 from PyQt5.QtTest import QTest
@@ -1353,7 +1354,11 @@ def test_a_dialog_that_fails_to_build_dies_with_its_window(qapp, monkeypatch):
     """The pages built before the failing one must be the dialog's children
     from the start. Parentless, they outlive the window: ~400 widgets, which
     every later `apply_theme` repolishes."""
-    before = {id(w) for w in qapp.allWidgets()}
+    # Qt builds its desktop widget pair on first need and keeps it for the
+    # process, so it must exist before the snapshot, not appear inside it.
+    qapp.desktop()
+    # Addresses, not id(): a widget Qt created gets a fresh wrapper per call.
+    before = {sip.unwrapinstance(w) for w in qapp.allWidgets()}
     win = MainWindow()
     ghost = command_registry.Command("file-teleport", "Teleport", "Ctrl+T")
     real = command_registry.commands()
@@ -1362,7 +1367,7 @@ def test_a_dialog_that_fails_to_build_dies_with_its_window(qapp, monkeypatch):
         SettingsDialog(win)
     dispose(qapp, win)
 
-    left = [w for w in qapp.allWidgets() if id(w) not in before]
+    left = [w for w in qapp.allWidgets() if sip.unwrapinstance(w) not in before]
     assert not left, "leaked widgets:\n" + "\n".join(map(_describe_widget, left))
 
 

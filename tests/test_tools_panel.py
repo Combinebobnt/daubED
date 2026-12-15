@@ -302,12 +302,16 @@ def test_checked_ellipse_contrasts_with_painted_fusion_face(panel):
     button.setChecked(True)
     button.resize(button.sizeHint())
     icon = button.icon()
+    # An icon-less button paints its label, and where a glyph lands depends on the font.
     button.setIcon(QIcon())
+    button.setText("")
     blank = button.grab().toImage()
     backdrop = blank.pixelColor(blank.rect().center())
-    assert themes.contrast_ratio(ink, face) >= 3 > themes.contrast_ratio(ink, backdrop)
+    assert (
+        themes.contrast_ratio(ink, face) >= 3 > themes.contrast_ratio(ink, backdrop)
+    ), backdrop.name()
     edge = icon.pixmap(24, 24, QIcon.Normal, QIcon.On).toImage().pixelColor(4, 12)
-    assert themes.contrast_ratio(edge, backdrop) >= 3
+    assert themes.contrast_ratio(edge, backdrop) >= 3, (edge.name(), backdrop.name())
 
 
 def test_checked_ink_tracks_window_activation(panel, qapp):
