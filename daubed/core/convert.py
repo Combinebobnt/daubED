@@ -973,32 +973,82 @@ def renumbering_warning(document: Document) -> str | None:
     Converting to truecolour is what destroys index identity, so this is also
     the honest moment to say so: the picture will be unchanged either way, but
     a file whose index bytes change is a file rewritten without being edited.
+
+    Two kinds of pixel move: one on a duplicate entry other than the first,
+    which first-match lookup cannot return to, and one indexed past the end of
+    a short palette, which reads `(0, 0, 0, 0)` and lands wherever that colour
+    goes (`_past_end_landing`), unless that is its own index.
+    """
+    return renumbering_warnings(document)[1]
+
+
+def renumbering_warnings(document: Document) -> tuple[str | None, str | None]:
+    """`renumbering_warning` in two forms: the duplicate-colour part alone,
+    then the whole text, which adds the pixels indexed past the palette's end.
+
+    **The first is what opening a file as truecolour announces**; the second is
+    the memo the fallback conversion shows. A past-end pixel comes home
+    exactly through its remembered index on a save back, so announcing it on
+    open would describe a rewrite that does not happen.
     """
     if document.kind is not PixelKind.INDEX8 or document.palette is None:
-        return None
-    _lookup, ambiguous = _exact_lookup(document.palette)
-    if not ambiguous:
-        return None
+        return None, None
+    palette = document.palette
+    lookup, ambiguous = _exact_lookup(palette)
+    entries = len(palette)
+    duplicates: str | None = None
+    if ambiguous:
+        counts = palette_ops.index_counts(document)
+        # Every duplicate except the first: a pixel on one of these comes back
+        # as the first, a pixel on the first comes back as itself.
+        used: set[int] = set()
+        total = 0
+        for key, indices in ambiguous.items():
+            for index in sorted(indices)[1:]:
+                if index < entries and counts[index]:
+                    used.add(key)
+                    total += int(counts[index])
+        if used:
+            duplicates = _ambiguous_sentence(ambiguous, used, total)
 
-    entries = len(document.palette)
-    counts = palette_ops.index_counts(document)
+    landing = _past_end_landing(palette, lookup)
+    moved = sum(
+        int(np.count_nonzero((layer.pixels >= entries) & (layer.pixels != landing)))
+        for layer in document.layers
+    )
+    past_end = (
+        f"{moved} pixel(s) used an index past the end of the palette, which holds "
+        f"no colour for it, so converting back puts them on index {landing}, where "
+        "they stay invisible."
+        if moved
+        else None
+    )
 
-    # Every duplicate except the first: a pixel on one of these comes back as
-    # the first, a pixel on the first comes back as itself.
-    used: set[int] = set()
-    total = 0
-    for key, indices in ambiguous.items():
-        for index in sorted(indices)[1:]:
-            if index < entries and counts[index]:
-                used.add(key)
-                total += int(counts[index])
+    def closed(*sentences: str | None) -> str | None:
+        kept = [s for s in sentences if s]
+        return " ".join([*kept, _RENUMBERED_CLOSING]) if kept else None
 
-    if not used:
-        return None
-    return _ambiguous_warning(ambiguous, used, total)
+    return closed(duplicates), closed(duplicates, past_end)
 
 
-def _ambiguous_warning(
+_RENUMBERED_CLOSING = "The image looks identical; the indices saved to the file are not."
+
+
+def _past_end_landing(palette: Palette, lookup: dict[int, int]) -> int:
+    """Where converting back with no remembered index puts a pixel indexed
+    past the end of `palette`. It reads `(0, 0, 0, 0)` in truecolour, so it
+    takes the first entry exactly that (the exact lookup), else the lowest
+    transparent entry (`_clear_to_transparent`), else the transparent entry
+    `to_indexed` appends at the palette's end (`with_transparent_entry`).
+    `lookup` is `_exact_lookup(palette)`'s first part."""
+    exact = lookup.get(int(_as_uint32(np.zeros((1, 1, 4), np.uint8))[0, 0]))
+    if exact is not None:
+        return exact
+    transparent = palette.transparent_index
+    return transparent if transparent is not None else len(palette)
+
+
+def _ambiguous_sentence(
     ambiguous: dict[int, tuple[int, ...]], used: set[int], pixel_count: int
 ) -> str:
     """Say out loud that some indices were renumbered.
@@ -1023,8 +1073,7 @@ def _ambiguous_warning(
     return (
         f"{pixel_count} pixel(s) used a colour that appears at more than one "
         f"palette index, so converting back could not tell which index they "
-        f"came from and assigned the lowest ({pairs}). The image looks "
-        "identical; the indices saved to the file are not."
+        f"came from and assigned the lowest ({pairs})."
     )
 
 

@@ -129,11 +129,16 @@ from daubed.io.gif_doc import DEFAULT_DELAY_MS
 from daubed.io.refusal import SaveRefusal
 from daubed.render.ruler_ticks import RULER_STEP_MODES
 from daubed.render.viewport import (
+    PIXEL_ASPECT_PRESETS,
     PIXEL_ASPECT_SQUARE,
     PIXEL_ASPECT_TALL,
     ZOOM_STEPS,
+    axis_factors,
+    describe_pixel_aspect,
     nearest_index,
+    parse_pixel_aspect,
     parse_zoom_text,
+    pixel_aspect_terms,
 )
 
 # Re-exported: the save-loss sentences moved to a Qt-free module the batch
@@ -793,6 +798,13 @@ PANEL_COMMAND_PREFIX = "panel-"
 #: Find Command's reason for a greyed row whose action names none.
 NO_DOCUMENT_REASON = "Open or create an image first."
 GENERIC_REFUSAL = "Not available right now."
+#: Reasons a sweep puts on a greyed row's status tip, shared by several rows.
+SELECT_FIRST = "Select an area first."
+NOTHING_HELD = "Nothing is selected or floating."
+ONE_IMAGE_OPEN = "Only one image is open."
+FRAME_VIEW_OFF = "Turn on Frame View first."
+PALETTE_NEEDS_INDEXED = "Needs an indexed image (Image > Convert to Indexed)."
+NOT_IN_GROUP = "This image is not in a group."
 #: Rows whose sweep always names its reason on the tip when it greys them.
 _ROW_FAMILY_PREFIXES = (
     command_registry.MACRO_RUN_PREFIX,
@@ -1014,6 +1026,26 @@ def _undo_top(document):
     """`document`'s newest undo item, or None with nothing to undo."""
     items = document.history.undo_items()
     return items[-1] if items else None
+
+
+def _sole_new_damage(history, before):
+    """The damage claim of the one item a run pushed on top of `before` (the
+    undo items held beforehand), or None to redraw the whole canvas.
+
+    Only when exactly one item is new, by identity as `ops/provenance.py`
+    marks items, and the old top is still under it. A claim vouches for the
+    pixels its own item wrote, so two pushes must not narrow to the second
+    one's rect, and a `replace_top` leaves the replaced item's pixels
+    unclaimed. An eviction from the bottom of a full stack changes neither.
+    """
+    items = history.undo_items()
+    old = {id(item) for item in before}
+    new = [item for item in items if id(item) not in old]
+    if len(new) != 1 or new[0] is not items[-1]:
+        return None
+    if before and (len(items) < 2 or items[-2] is not before[-1]):
+        return None
+    return new[0].damage
 
 
 def _recent_with(paths: list[str], path: str) -> list[str]:
@@ -2136,8 +2168,15 @@ class MainWindow(QMainWindow):
 
         # Hand-built like Rulers and persisted like it: someone drawing for a
         # 320x200 game wants it on every day. The zoom readout says so.
+        # The shape lives here rather than in the store, which a window built
+        # without one (the test fixture's) still needs.
+        self._pixel_aspect_choice = (
+            PIXEL_ASPECT_TALL if self._settings is None else self._settings.pixel_aspect_fraction
+        )
         aspect_action = QAction("Aspect-Corrected &View", self, checkable=True)
-        aspect_action.setStatusTip("Show pixels 1.2 times taller, as a 320x200 game does.")
+        aspect_action.setStatusTip(
+            "Show pixels at the shape picked under Pixel Aspect, as an old game's screen does."
+        )
         aspect_action.setChecked(self.aspect_corrected_view)
         self.canvas.set_pixel_aspect(self._pixel_aspect_for(self.aspect_corrected_view))
         aspect_action.toggled.connect(self.set_aspect_corrected_view)
@@ -2145,6 +2184,7 @@ class MainWindow(QMainWindow):
         self._aspect_action = aspect_action
         self._actions["view-pixel-aspect"] = aspect_action
         self._apply_keybind_to(aspect_action, "view-pixel-aspect")
+        self._build_pixel_aspect_menu(menu)
 
         # The grouping submenus are never disabled, even with every item greyed:
         # staying open is what lets each greyed item's status tip say why.
@@ -2989,7 +3029,13 @@ class MainWindow(QMainWindow):
         paths = self._window_group_paths()
         count = len(paths)
         if action := self._actions.get("window-group-new"):
-            action.setEnabled(any(path is not None for path in paths))
+            self._gate(
+                "window-group-new",
+                any(path is not None for path in paths),
+                "Save the selected images first: a group lists saved files."
+                if count > 1
+                else "Save the image first: a group lists saved files.",
+            )
             action.setText(
                 f"New &Group from {count} Selected Images..." if count > 1 else "New &Group..."
             )
@@ -2997,7 +3043,11 @@ class MainWindow(QMainWindow):
             f"&Add {count} Selected Images to Group" if count > 1 else "&Add Image to Group"
         )
         if action := self._actions.get("window-group-remove-image"):
-            action.setEnabled(any(self._group_for(path) is not None for path in paths))
+            self._gate(
+                "window-group-remove-image",
+                any(self._group_for(path) is not None for path in paths),
+                "No selected image is in a group.",
+            )
             action.setText(
                 f"&Remove {count} Selected Images from Groups" if count > 1
                 else "&Remove Image from Group"
@@ -3009,8 +3059,7 @@ class MainWindow(QMainWindow):
             "window-group-close",
             "window-group-collapse",
         ):
-            if key in self._actions:
-                self._actions[key].setEnabled(in_group)
+            self._gate(key, in_group, NOT_IN_GROUP)
 
     def _rebuild_open_group_menu(self) -> None:
         """Repopulate from the live model, mirroring `_rebuild_add_group_menu`.
@@ -3383,11 +3432,11 @@ class MainWindow(QMainWindow):
 
     def _update_strip_selection_actions(self) -> None:
         count = len(self._docset.selection())
-        if "window-deselect-images" in self._actions:
-            self._actions["window-deselect-images"].setEnabled(count > 1)
+        several = "Select more than one image in the open-images strip first."
+        self._gate("window-deselect-images", count > 1, several)
         if "file-close-selected" in self._actions:
             action = self._actions["file-close-selected"]
-            action.setEnabled(count > 1)
+            self._gate("file-close-selected", count > 1, several)
             action.setText(
                 f"Close {count} Selected &Images" if count > 1 else "Close Selected &Images"
             )
@@ -4959,6 +5008,25 @@ class MainWindow(QMainWindow):
         self._actions[command_id] = action
         return action
 
+    def _gate(
+        self, command_id: str, enabled: bool, reason: str = "", *, without_document: bool = False
+    ) -> None:
+        """Enable a row, and put `reason` on its status tip while it is greyed.
+
+        The baseline is recorded before the first tip written here, so a row
+        greyed by its very first sweep keeps its own tip as the description.
+        With nothing open the reason is dropped unless `without_document`, so
+        the row shows the shared "open an image" reason instead.
+        """
+        action = self._actions.get(command_id)
+        if action is None:
+            return
+        baseline = self._command_tips.setdefault(command_id, action.statusTip())
+        action.setEnabled(enabled)
+        if self._document is None and not without_document:
+            reason = ""
+        action.setStatusTip(reason if not enabled and reason else baseline)
+
     def _register_command_menu_icons(self) -> None:
         """Bind static commands to the menu that paints them; reject stale IDs."""
         for command_id, icon_name in ACTION_ICONS.items():
@@ -5903,13 +5971,14 @@ class MainWindow(QMainWindow):
         # Frame View going off, or the frames dropping below two, ends playback.
         if not can_step:
             self.stop_playback()
+        stepping = TOO_FEW_FRAMES_REASON if self.layers_panel.frame_view_enabled else FRAME_VIEW_OFF
         for key in ("frame-first", "frame-prev", "frame-next", "frame-last", "frame-play"):
-            if key in self._actions:
-                self._actions[key].setEnabled(can_step)
-        if "view-onion-skin" in self._actions:
-            self._actions["view-onion-skin"].setEnabled(
-                self._document is not None and self.canvas.frame_view_enabled
-            )
+            self._gate(key, can_step, stepping)
+        self._gate(
+            "view-onion-skin",
+            self._document is not None and self.canvas.frame_view_enabled,
+            FRAME_VIEW_OFF,
+        )
 
     def step_frame(self, delta: int) -> None:
         """Select the frame `delta` away in the Layers panel, which repaints
@@ -6411,8 +6480,8 @@ class MainWindow(QMainWindow):
 
     @property
     def aspect_corrected_view(self) -> bool:
-        """Whether the canvas draws pixels `PIXEL_ASPECT_TALL` times taller
-        than wide."""
+        """Whether the store has the canvas draw pixels at
+        `pixel_aspect_choice`'s shape. The View menu's tick is the live state."""
         if self._settings is None:
             return DEFAULT_ASPECT_CORRECTED_VIEW
         return self._settings.aspect_corrected_view
@@ -6428,9 +6497,98 @@ class MainWindow(QMainWindow):
         if action is not None:
             action.setChecked(enabled)
 
-    @staticmethod
-    def _pixel_aspect_for(enabled: bool) -> Fraction:
-        return PIXEL_ASPECT_TALL if enabled else PIXEL_ASPECT_SQUARE
+    def _pixel_aspect_for(self, enabled: bool) -> Fraction:
+        return self._pixel_aspect_choice if enabled else PIXEL_ASPECT_SQUARE
+
+    @property
+    def pixel_aspect_choice(self) -> Fraction:
+        """The shape the aspect-corrected view draws, height over width; kept
+        while the view is off so turning it on shows the same shape."""
+        return self._pixel_aspect_choice
+
+    def set_pixel_aspect_choice(self, aspect: Fraction) -> None:
+        """Remember `aspect`, store it, tick it under Pixel Aspect, and show it
+        if the view is on. Leaves on or off alone: a settings import sets the
+        two apart, and the menu's own items turn the view on themselves."""
+        aspect = Fraction(aspect)
+        if parse_pixel_aspect(str(aspect)) is None:
+            raise ValueError(f"not a pixel aspect the view can show: {aspect}")
+        self._pixel_aspect_choice = aspect
+        if self._settings is not None:
+            self._settings.pixel_aspect = str(aspect)
+        self._sync_pixel_aspect_menu()
+        if self._aspect_action.isChecked():
+            self.canvas.set_pixel_aspect(aspect)
+
+    def _build_pixel_aspect_menu(self, menu: QMenu) -> None:
+        """View > Pixel Aspect: the presets, then Custom.... No registry rows,
+        like Ruler Steps' items; the toggle above is the bindable command."""
+        aspect_menu = _add_submenu(
+            menu,
+            "Pi&xel Aspect",
+            "Which shape pixels are drawn with while Aspect-Corrected View is on.",
+        )
+        # Custom is in the group too, so exactly one row is ever ticked.
+        group = QActionGroup(self)
+        group.setExclusive(True)
+        self._pixel_aspect_actions: dict[Fraction, QAction] = {}
+        for preset in PIXEL_ASPECT_PRESETS:
+            number, word = pixel_aspect_terms(preset.aspect)
+            action = QAction(
+                f"&{preset.mode}   ({describe_pixel_aspect(preset.aspect)})",
+                self,
+                checkable=True,
+            )
+            action.setStatusTip(
+                f"Pixels {number} times {'taller' if word == 'tall' else 'wider'}, as "
+                f"{preset.shown_by} show them on a 4:3 screen."
+            )
+            action.triggered.connect(
+                lambda _checked=False, aspect=preset.aspect: self._choose_pixel_aspect(aspect)
+            )
+            group.addAction(action)
+            aspect_menu.addAction(action)
+            self._pixel_aspect_actions[preset.aspect] = action
+        aspect_menu.addSeparator()
+        custom = QAction("&Custom...", self, checkable=True)
+        custom.setStatusTip("Draw pixels at a width and height you choose.")
+        custom.triggered.connect(self.custom_pixel_aspect_dialog)
+        group.addAction(custom)
+        aspect_menu.addAction(custom)
+        self._pixel_aspect_custom_action = custom
+        self._pixel_aspect_menu = aspect_menu
+        self._sync_pixel_aspect_menu()
+
+    def _sync_pixel_aspect_menu(self) -> None:
+        """Tick the current choice and label Custom for it. Run after the
+        Custom dialog whatever its outcome: Qt ticks a checkable row before
+        `triggered` fires, so a Cancel would otherwise leave Custom ticked."""
+        actions = getattr(self, "_pixel_aspect_actions", None)
+        if not actions:
+            return
+        choice = self._pixel_aspect_choice
+        custom = self._pixel_aspect_custom_action
+        preset = actions.get(choice)
+        if preset is not None:
+            preset.setChecked(True)
+            custom.setText("&Custom...")
+        else:
+            custom.setChecked(True)
+            custom.setText(f"&Custom ({describe_pixel_aspect(choice)})...")
+
+    def _choose_pixel_aspect(self, aspect: Fraction) -> None:
+        """A shape picked from the menu: choosing one means wanting to see it."""
+        self.set_pixel_aspect_choice(aspect)
+        self.set_aspect_corrected_view(True)
+
+    def custom_pixel_aspect_dialog(self) -> None:
+        """Ask for a pixel's width and height, and show that shape."""
+        try:
+            chosen = prompts.ask_pixel_aspect(self, self._pixel_aspect_choice)
+        finally:
+            self._sync_pixel_aspect_menu()
+        if chosen is not None:
+            self._choose_pixel_aspect(chosen)
 
     @property
     def tool_icon_cursor(self) -> bool:
@@ -7295,20 +7453,30 @@ class MainWindow(QMainWindow):
         or greyed (Pencil's fixed Size). The limits
         come from the option itself, never from a second table.
         """
+        return self._tool_size_target_and_reason()[0]
+
+    def _tool_size_target_and_reason(self):
+        """`_tool_size_target`'s answer, and why it is None when it is."""
         document = self._document
         tool = self.canvas.tool
         if document is None or tool is None or tool is not self.options_strip.tool:
-            return None
+            return None, ""
         name = TOOL_SIZE_OPTIONS.get(tool.name)
+        if name is None:
+            return None, f"The {tool.title} tool has no size."
         tool_class = type(tool)
-        if name is None or not tool_class.availability(document).enabled:
-            return None
+        availability = tool_class.availability(document)
+        if not availability.enabled:
+            return None, availability.reason
         option = tool.find_option(name)
-        if not isinstance(option, IntOption) or not option.is_built:
-            return None
-        if not tool.option_state(name, document).enabled:
-            return None
-        return tool, option
+        if not isinstance(option, IntOption):
+            return None, ""
+        if not option.is_built:
+            return None, option.unbuilt_reason
+        state = tool.option_state(name, document)
+        if not state.enabled:
+            return None, state.reason
+        return (tool, option), ""
 
     def adjust_tool_size(self, steps: int) -> bool:
         """Move the active tool's size by `steps` units, clamped to its range.
@@ -7369,9 +7537,10 @@ class MainWindow(QMainWindow):
         Left enabled at a bound, where a press is a silent no-op, and during a
         held stroke, which `adjust_tool_size` refuses itself.
         """
-        enabled = self._tool_size_target() is not None
-        for action in self._tool_size_actions.values():
-            action.setEnabled(enabled)
+        target, reason = self._tool_size_target_and_reason()
+        reason = reason or "The active tool's size cannot change here."
+        for command_id in self._tool_size_actions:
+            self._gate(command_id, target is not None, reason)
 
     # ------------------------------------------------------------------
     # Tool defaults, as the settings dialog reaches them
@@ -9173,12 +9342,15 @@ class MainWindow(QMainWindow):
                 if reason:
                     self._show_status_message(reason, 5000)
                     return
+        # The dialog's last preview render, if apply may be able to commit it.
+        prepared: list = []
         if reopen or (not repeating and (operation.dialog or operation.options_schema())):
             if name in CHANNEL_OPERATIONS and (reason := self._pending_canvas_edit_refusal()):
                 self._show_status_message(reason, 5000)
                 return
             if not self._choose_operation_values(
                 operation, document, values, targets, layer_targets, reopen=reopen,
+                prepared=prepared,
             ):
                 return
         if name in CHANNEL_OPERATIONS and self._document is not document:
@@ -9189,18 +9361,32 @@ class MainWindow(QMainWindow):
         elif layer_targets is not None:
             self._apply_operation_over_layers(name, values, layer_targets)
         else:
-            self._apply_operation(name, values)
+            self._apply_operation(name, values, prepared=prepared[0] if prepared else None)
 
     def _choose_operation_values(
         self, operation, document, values, targets, layer_targets, *, reopen: bool,
+        prepared: list | None = None,
     ) -> bool:
+        """Run `operation`'s dialog and put the accepted values in `values`.
+
+        With `prepared` given, an accept also appends the last preview render
+        the dialog showed, when that render can say whether apply may commit
+        it (`reusable_for`), so a slow effect need not run a second time.
+        """
         # Playback's timer would keep changing the image inside the modal dialog.
         self.stop_playback()
         dialog = None
         view = None
+        shown: list = [None]
+
+        def preview(spec) -> None:
+            shown[0] = spec
+            # Looked up per call: tests replace the method on the instance.
+            self._set_operation_preview(spec)
+
         try:
             dialog = self.operation_dialog(
-                operation, document, self, preview=self._set_operation_preview,
+                operation, document, self, preview=preview,
                 layers=layer_targets, tiling=self.canvas.set_ring_override,
                 applies=True, fresh=not reopen, one_image=len(targets) <= 1,
                 **({"keep_opening_seed": True} if reopen else {}),
@@ -9216,6 +9402,11 @@ class MainWindow(QMainWindow):
             if dialog.exec_() != QDialog.Accepted:
                 return False
             values.update(_built_operation_values(operation, dialog.values()))
+            render = getattr(shown[0], "render", None)
+            if prepared is not None and hasattr(render, "reusable_for") and (
+                "prepared" in inspect.signature(operation.apply).parameters
+            ):
+                prepared.append(render)
             return True
         finally:
             # Remove the preview before apply installs the committed pixels.
@@ -9689,7 +9880,7 @@ class MainWindow(QMainWindow):
             self._remember_effect(name, chosen)
         return self._summarise_replay(macro, results, None, 0, title)
 
-    def _apply_operation(self, name: str, values: dict) -> bool:
+    def _apply_operation(self, name: str, values: dict, *, prepared=None) -> bool:
         """Store `values` on the operation, apply it to the active document,
         and record it if a macro is recording. True if the document changed.
 
@@ -9708,6 +9899,10 @@ class MainWindow(QMainWindow):
         status bar and records nothing, as `_run_selection_command` does; and
         a change refreshes through `_after_selection_change`. Any other
         `OperationRefused` is reported and records nothing the same way.
+
+        `prepared` is the dialog's last preview render (`_choose_operation_values`),
+        handed to `apply`, which commits it only if it still matches the
+        document and these values. Passed for a single image's run only.
         """
         document = self._document
         if document is None or not self._store_operation_values(name, values):
@@ -9723,12 +9918,15 @@ class MainWindow(QMainWindow):
             self.canvas.commit_tool()
         # Asked before the run, which may change what it reports on.
         report = operation.run_report(document, chosen)
+        before = document.history.undo_items()
         # Tagged with what was applied, so the step can be transferred later.
         try:
             if operation.long_running:
                 with progress.open_progress(self, operation.title) as reporter:
                     try:
-                        changed = apply_tagged(operation, document, chosen, reporter)
+                        changed = apply_tagged(
+                            operation, document, chosen, reporter, prepared=prepared
+                        )
                     except Cancelled:
                         return False
             else:
@@ -9745,7 +9943,7 @@ class MainWindow(QMainWindow):
             if selecting:
                 self._after_selection_change()
             else:
-                self._after_history_change()
+                self._after_history_change(damage=_sole_new_damage(document.history, before))
             if report:
                 self._show_status_message(report, 8000)
         else:
@@ -11933,10 +12131,16 @@ class MainWindow(QMainWindow):
         self._recent_menu.addAction(self._clear_recent_action)
         # The stored list, not `recent_files()`: entries hidden at limit 0 or
         # gone from disk are still there to clear.
-        self._clear_recent_action.setEnabled(
-            self._settings is not None and self._settings.has_stored_recent()
-        )
+        self._gate_clear_recent()
         self._recent_menu.setEnabled(True)
+
+    def _gate_clear_recent(self) -> None:
+        self._gate(
+            "file-clear-recent",
+            self._settings is not None and self._settings.has_stored_recent(),
+            "There are no recent files to clear.",
+            without_document=True,
+        )
 
     def clear_recent_files(self) -> None:
         """File > Open Recent > Clear Recent Files. No confirmation: the list
@@ -12710,14 +12914,18 @@ class MainWindow(QMainWindow):
             self.canvas.set_zoom_index(incoming.zoom_index)
         if incoming.scroll is not None:
             hbar, vbar = self.canvas.horizontalScrollBar(), self.canvas.verticalScrollBar()
-            hbar.setValue(incoming.scroll[0])
-            vertical = incoming.scroll[1]
+            horizontal, vertical = incoming.scroll
             saved = incoming.scroll_aspect
             current = self.canvas.pixel_aspect
             if saved is not None and saved != current:
-                # Toggled since: keep the image row under the viewport centre.
-                half = self.canvas.viewport().height() / 2
-                vertical = round((vertical + half) * float(current / saved) - half)
+                # Changed since: keep the image pixel under the viewport centre,
+                # each axis rescaled by how much its own stretch moved.
+                (saved_x, saved_y), (now_x, now_y) = axis_factors(saved), axis_factors(current)
+                half_w = self.canvas.viewport().width() / 2
+                half_h = self.canvas.viewport().height() / 2
+                horizontal = round((horizontal + half_w) * float(now_x / saved_x) - half_w)
+                vertical = round((vertical + half_h) * float(now_y / saved_y) - half_h)
+            hbar.setValue(horizontal)
             vbar.setValue(vertical)
 
         # Redundant with `_update_readouts` inside `_after_history_change`
@@ -13618,13 +13826,13 @@ class MainWindow(QMainWindow):
         # method's own docstring names, so this is its own predicate rather
         # than two more strings folded into the `has_document` list above.
         can_cycle = len(self._docset) >= 2
-        if "file-next-document" in self._actions:
-            self._actions["file-next-document"].setEnabled(can_cycle)
-        if "file-previous-document" in self._actions:
-            self._actions["file-previous-document"].setEnabled(can_cycle)
-        for key in ("file-first-document", "file-last-document"):
-            if key in self._actions:
-                self._actions[key].setEnabled(can_cycle)
+        for key in (
+            "file-next-document",
+            "file-previous-document",
+            "file-first-document",
+            "file-last-document",
+        ):
+            self._gate(key, can_cycle, ONE_IMAGE_OPEN)
         # Live at the ends too, unlike Raise/Lower: a greyed action cannot be
         # recorded, and "Select Top Layer" is the step the next image needs.
         for key in LAYER_SELECT_COMMANDS:
@@ -13698,7 +13906,11 @@ class MainWindow(QMainWindow):
             action = self._actions["layer-merge"]
             action.setEnabled(has_document and index > 0 and not multi and not has_group)
             action.setStatusTip(
-                MERGE_GROUP_TIP if has_group else MERGE_ONE_ONLY_TIP if multi else MERGE_TIP
+                MERGE_GROUP_TIP if has_group
+                else MERGE_ONE_ONLY_TIP if multi
+                else "The bottom layer has nothing beneath it to merge into."
+                if has_document and index == 0
+                else MERGE_TIP
             )
         if "layer-merge-selected" in self._actions:
             # Greyed only with one selected; a refusal names a layer, so it is shown.
@@ -13723,16 +13935,20 @@ class MainWindow(QMainWindow):
             )
         # Greyed when no selected layer could move that way: a block pressed
         # against the top cannot rise, wherever its other members are.
-        for key, to in (
-            ("layer-raise", 1),
-            ("layer-lower", -1),
-            ("layer-move-top", "top"),
-            ("layer-move-bottom", "bottom"),
+        for key, to, end in (
+            ("layer-raise", 1, "Already at the top."),
+            ("layer-lower", -1, "Already at the bottom."),
+            ("layer-move-top", "top", "Already at the top."),
+            ("layer-move-bottom", "bottom", "Already at the bottom."),
         ):
-            if key in self._actions:
-                self._actions[key].setEnabled(
-                    has_document and panel.can_move_selected(to)
-                )
+            can_move = has_document and panel.can_move_selected(to)
+            if layers == 1:
+                reason = "This image has only one layer."
+            elif not can_move and panel.move_refused_by_depth(to):
+                reason = GROUP_DEPTH_TIP
+            else:
+                reason = end
+            self._gate(key, can_move, reason)
 
         self._update_frame_actions()
 
@@ -13749,6 +13965,7 @@ class MainWindow(QMainWindow):
             action.setEnabled(can_delete)
             action.setStatusTip(
                 DELETE_ALL_TIP if (multi or has_group) and not can_delete
+                else "An image needs at least one layer." if has_document and not can_delete
                 else panel.delete_button.statusTip() if has_document else DELETE_TIP
             )
         if "layer-add" in self._actions:
@@ -13838,13 +14055,14 @@ class MainWindow(QMainWindow):
             self.canvas.tool_can_step_back and not self.canvas.tool_is_awaiting_input
         )
         redo_blocked = holding and not can_step_forward
-        for key, available, on_tool, label, base in (
+        for key, available, on_tool, label, base, reason in (
             (
                 "edit-undo",
                 live or (history is not None and history.can_undo),
                 live,
                 "undo_description",
                 "&Undo",
+                "Nothing to undo.",
             ),
             (
                 "edit-redo",
@@ -13853,18 +14071,19 @@ class MainWindow(QMainWindow):
                 can_step_forward,
                 "redo_description",
                 "&Redo",
+                "Nothing to redo.",
             ),
         ):
             action = self._actions.get(key)
             if action is None:
                 continue
-            action.setEnabled(available)
+            self._gate(key, available, reason)
             described = None if on_tool or history is None else getattr(history, label)
             action.setText(f"{base} {described}" if described else base)
         redo = self._actions.get("edit-redo")
-        if redo is not None:
+        if redo is not None and redo_blocked:
             held = REDO_HELD_BY_TYPING if self.canvas.tool_wants_text_input else REDO_HELD_BY_PIECE
-            redo.setStatusTip(held if redo_blocked else REDO_TIP)
+            redo.setStatusTip(held)
         self._update_across_actions()
 
         # **The panel refreshes here, and only here.** The Edit menu's labels
@@ -14223,8 +14442,11 @@ class MainWindow(QMainWindow):
         if "image-flatten" not in self._actions:
             return
         entries = self._docset.selection() if self._document is not None else []
-        self._actions["image-flatten"].setEnabled(
-            any(self._can_flatten(entry.document) for entry in entries)
+        self._gate(
+            "image-flatten",
+            any(self._can_flatten(entry.document) for entry in entries),
+            NOTHING_TO_FLATTEN if len(entries) <= 1
+            else "None of the selected images has layers to flatten.",
         )
 
     def import_layers(self) -> None:
@@ -15347,51 +15569,62 @@ class MainWindow(QMainWindow):
         document = self._document
         indexed = document is not None and document.palette is not None
         selected = self._docset.selection()
+        needs_indexed = (indexed, PALETTE_NEEDS_INDEXED)
         states = {
-            "palette-recolour": indexed,
+            "palette-recolour": needs_indexed,
             # Enabled on a truecolour document only: on an indexed one the
             # pencil paints the selected palette entry, so a primary colour
             # would be a control with nothing downstream of it.
-            "palette-primary": document is not None and not indexed,
+            "palette-primary": (
+                document is not None and not indexed,
+                "An indexed image paints with the selected palette entry.",
+            ),
             # Both kinds, unlike its neighbour: each has a pair to exchange.
             # The Colours panel's own Swap button stays truecolour-only, which
             # is why the indexed half needs the key to reach it at all.
-            "palette-swap": document is not None,
-            "palette-to-rgba": any(entry.document.palette is not None for entry in selected),
+            "palette-swap": (document is not None, ""),
+            "palette-to-rgba": (
+                any(entry.document.palette is not None for entry in selected),
+                "No selected image is indexed.",
+            ),
             # A truecolour document without a remembered palette can still
             # be converted on its own, with the palette choice dialog.
-            "palette-to-indexed": any(entry.document.kind is PixelKind.RGBA8 for entry in selected),
+            "palette-to-indexed": (
+                any(entry.document.kind is PixelKind.RGBA8 for entry in selected),
+                "Every selected image is already indexed.",
+            ),
             # Still needs the remembered palette, unlike the conversion above:
             # the flag means "save back into the palette I came from", so it is
             # live wherever the question "indexed or truecolour on disk" is.
             "palette-save-as-indexed": (
                 document is not None
                 and not indexed
-                and document.former_palette is not None
+                and document.former_palette is not None,
+                "The image is already indexed." if indexed
+                else "This image was never indexed, so there is no palette to save into.",
             ),
-            "palette-load": indexed,
-            "palette-save": indexed,
-            "palette-recolour-many": indexed,
-            "palette-sort-hue": indexed,
-            "palette-sort-luminance": indexed,
-            "palette-sort-saturation": indexed,
+            "palette-load": needs_indexed,
+            "palette-save": needs_indexed,
+            "palette-recolour-many": needs_indexed,
+            "palette-sort-hue": needs_indexed,
+            "palette-sort-luminance": needs_indexed,
+            "palette-sort-saturation": needs_indexed,
             # Gated on the document alone, deliberately not additionally on
             # the panel's view mode: an item disabled under the indexed
             # fixture would need excusing from the disabled-set assertion, and
             # an excused entry is one that can go dead unnoticed. In Index
             # mode this is enabled and refuses with a reason.
-            "palette-sort-view": indexed,
+            "palette-sort-view": needs_indexed,
         }
-        for key, enabled in states.items():
-            if key in self._actions:
-                self._actions[key].setEnabled(enabled)
+        for key, (enabled, reason) in states.items():
+            self._gate(key, enabled, reason)
         # **`enabled and`, not the flag alone.** The flag legitimately
         # outlives an undo of the open conversion, where `kind` is the real
         # guard, so reading it by itself would leave a greyed item ticked and
         # advertise a writeback that has already been gated off.
         if "palette-save-as-indexed" in self._actions:
             self._actions["palette-save-as-indexed"].setChecked(
-                states["palette-save-as-indexed"]
+                states["palette-save-as-indexed"][0]
                 and document.restore_indexed_on_save
             )
         # The stored default itself is never touched here: it must survive an
@@ -15563,21 +15796,25 @@ class MainWindow(QMainWindow):
                 self._actions[key].setEnabled(has_document)
         # Copy needs an origin to copy ("no offset" is not copied as a state,
         # so Apply only ever sets one); Apply needs something copied.
-        if "image-offsets-copy" in self._actions:
-            self._actions["image-offsets-copy"].setEnabled(
-                has_document and document.offsets is not None
-            )
-        if "image-offsets-apply" in self._actions:
-            self._actions["image-offsets-apply"].setEnabled(
-                has_document and self._copied_offsets is not None
-            )
+        self._gate(
+            "image-offsets-copy",
+            has_document and document.offsets is not None,
+            "This image has no sprite offsets.",
+        )
+        self._gate(
+            "image-offsets-apply",
+            has_document and self._copied_offsets is not None,
+            "Copy sprite offsets from an image first.",
+        )
         if "image-crop" in self._actions:
             # A floating Move piece counts: its commit lands it as the selection,
             # and `crop_to_selection` commits first. A fresh Paste leaves it None.
             move = self._tools.get("move")
             floating = move is not None and move.is_live
-            self._actions["image-crop"].setEnabled(
-                has_document and (document.selection is not None or floating)
+            self._gate(
+                "image-crop",
+                has_document and (document.selection is not None or floating),
+                SELECT_FIRST,
             )
 
     def recolour_palette_entry(self) -> None:
@@ -17471,59 +17708,63 @@ class MainWindow(QMainWindow):
         """
         document = self._document
         has_selection = document is not None and document.selection is not None
-        if "edit-copy" in self._actions:
-            self._actions["edit-copy"].setEnabled(has_selection)
+        self._gate("edit-copy", has_selection, SELECT_FIRST)
         if "edit-cut" in self._actions:
-            can_cut = has_selection and self._active_layer_writable()[0]
+            writable, refusal = self._active_layer_writable()
+            can_cut = has_selection and writable
             action = self._actions["edit-cut"]
             action.setEnabled(can_cut)
             # The reason travels with the action, so hovering a greyed or
             # about-to-refuse Cut explains itself rather than looking like a
             # bug either way.
             action.setStatusTip(
-                NO_EMPTY_TO_CUT_TO
-                if has_selection and not document.can_add_blank_layer()
+                CUT_TIP if document is None
+                else SELECT_FIRST if not has_selection
+                else refusal if not writable
+                else NO_EMPTY_TO_CUT_TO if not document.can_add_blank_layer()
                 else CUT_TIP
             )
         if "edit-erase-selection" in self._actions:
             # Cut's gate exactly, for Cut's reasons: greyed for a layer the
             # tools refuse, left live to refuse out loud for the palette.
             action = self._actions["edit-erase-selection"]
-            action.setEnabled(
-                (has_selection and self._active_layer_writable()[0])
-                or self._floating_paste()
-            )
+            writable, refusal = self._active_layer_writable()
+            can_erase = (has_selection and writable) or self._floating_paste()
+            action.setEnabled(can_erase)
             action.setStatusTip(
-                NO_EMPTY_TO_ERASE_TO
-                if has_selection and not document.can_add_blank_layer()
+                ERASE_SELECTION_TIP if document is None or (can_erase and not has_selection)
+                else SELECT_FIRST if not has_selection
+                else refusal if not can_erase
+                else NO_EMPTY_TO_ERASE_TO if not document.can_add_blank_layer()
                 else ERASE_SELECTION_TIP
             )
-        if "edit-paste" in self._actions:
-            # Either clipboard makes Paste live: the native one first, or
-            # the system one as a fallback, matching what `paste()` itself
-            # tries in that order.
-            self._actions["edit-paste"].setEnabled(
-                document is not None
-                and (not self._clipboard.is_empty or system_clipboard_has_image())
-            )
+        # Either clipboard makes Paste live: the native one first, or the
+        # system one as a fallback, matching what `paste()` itself tries in
+        # that order.
+        self._gate(
+            "edit-paste",
+            document is not None
+            and (not self._clipboard.is_empty or system_clipboard_has_image()),
+            "The clipboard holds no image.",
+        )
         # The history needs only something held: Clear works with nothing
         # open, and each row's own enabled state asks for a document.
         has_history = not self._clipboard.is_empty
-        if "edit-paste-from-history" in self._actions:
-            self._actions["edit-paste-from-history"].setEnabled(has_history)
-        if "edit-clear-clipboard-history" in self._actions:
-            self._actions["edit-clear-clipboard-history"].setEnabled(has_history)
+        for key in ("edit-paste-from-history", "edit-clear-clipboard-history"):
+            self._gate(
+                key, has_history, "The clipboard history is empty.", without_document=True
+            )
         # Copy Selection shares Copy's gate exactly: both need a selection and
         # neither cares about the layer, since selecting and copying its
         # shape both read rather than write. Paste Selection reads only the
         # system clipboard, since a selection *shape* has no native-block
         # side the way pixels do: there is only ever the one clipboard to ask.
-        if "edit-copy-selection" in self._actions:
-            self._actions["edit-copy-selection"].setEnabled(has_selection)
-        if "edit-paste-selection" in self._actions:
-            self._actions["edit-paste-selection"].setEnabled(
-                document is not None and system_clipboard_has_selection_json()
-            )
+        self._gate("edit-copy-selection", has_selection, SELECT_FIRST)
+        self._gate(
+            "edit-paste-selection",
+            document is not None and system_clipboard_has_selection_json(),
+            "The clipboard holds no selection shape.",
+        )
 
     def _update_commit_action(self) -> None:
         """Enter's enabled state: Deselect's (a selection or a live tool), or
@@ -17535,21 +17776,24 @@ class MainWindow(QMainWindow):
         it alone: the first switch runs while the window is still being
         built, before the status bar the rest of that method reaches exists.
         """
-        place = self._actions.get("edit-place-text")
-        if place is not None:
-            place.setEnabled(self._text_is_live())
-        action = self._actions.get("edit-commit")
-        if action is None:
+        self._gate(
+            "edit-place-text",
+            self._text_is_live(),
+            "Type some text with the Text tool first.",
+        )
+        if "edit-commit" not in self._actions:
             return
         document = self._document
         tool = self.canvas.tool
-        action.setEnabled(
+        self._gate(
+            "edit-commit",
             document is not None
             and (
                 self.canvas.tool_is_live
                 or document.selection is not None
                 or (tool is not None and tool.has_rerun)
-            )
+            ),
+            "Nothing is selected, floating or open to re-tune.",
         )
         self._update_channel_actions()
 
@@ -17574,13 +17818,13 @@ class MainWindow(QMainWindow):
         can_clear = self._document is not None and (
             self.canvas.tool_is_live or self._document.selection is not None
         )
-        if "edit-deselect" in self._actions:
-            # Live while recording even with nothing selected, or Deselect
-            # could never be recorded from the state a macro starts in.
-            self._actions["edit-deselect"].setEnabled(
-                can_clear
-                or (self._document is not None and self._macro_recorder.is_recording)
-            )
+        # Live while recording even with nothing selected, or Deselect could
+        # never be recorded from the state a macro starts in.
+        self._gate(
+            "edit-deselect",
+            can_clear or (self._document is not None and self._macro_recorder.is_recording),
+            NOTHING_HELD,
+        )
         self._update_commit_action()
         for command_id in ("edit-invert-selection", "edit-select-colour"):
             if command_id in self._actions:
@@ -17606,7 +17850,9 @@ class MainWindow(QMainWindow):
                 and not indexed
             )
             action.setStatusTip(
-                FEATHER_SELECTION_INDEXED if indexed else FEATHER_SELECTION_TIP
+                FEATHER_SELECTION_INDEXED if indexed
+                else SELECT_FIRST if self._document is not None and self._document.selection is None
+                else FEATHER_SELECTION_TIP
             )
         # Narrower than `can_clear`: the Finish button's own job is landing a
         # live tool, and `can_clear` also lights up for a plain selection with
@@ -18012,9 +18258,7 @@ class MainWindow(QMainWindow):
         self._update_synthesise_texture_action()
         # The one line of the Open Recent rebuild that matters here, without
         # its `exists()` calls, each of which can hang on a dropped share.
-        self._clear_recent_action.setEnabled(
-            self._settings is not None and self._settings.has_stored_recent()
-        )
+        self._gate_clear_recent()
         self.reload_recipes()
         self.reload_macros()
         self.reload_scripts()
@@ -18436,13 +18680,12 @@ class MainWindow(QMainWindow):
 
     @classmethod
     def _format_zoom_readout(cls, scale: float, aspect: Fraction) -> str:
-        """The zoom percentage, plus `(1.2 tall)` while pixels are drawn
-        non-square, so a remembered stretch never goes unexplained."""
+        """The zoom percentage, plus `(1.2 tall)` or `(1.67 wide)` while
+        pixels are drawn non-square, so a remembered stretch never goes
+        unexplained. The percentage is the pixel's short side."""
         text = cls._format_zoom(scale)
-        if aspect == PIXEL_ASPECT_SQUARE:
-            return text
-        ratio = f"{float(aspect):.2f}".rstrip("0").rstrip(".")
-        return f"{text} ({ratio} tall)"
+        shape = describe_pixel_aspect(aspect)
+        return f"{text} ({shape})" if shape else text
 
     def _sync_zoom_slider(self) -> None:
         """Follow the canvas without echoing back into it.

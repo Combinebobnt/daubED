@@ -90,8 +90,14 @@ def build_png(
     """Hand-build PNG bytes for a single image.
 
     extra_chunks: iterable of (position, type, data) where position is
-    "before_plte" or "after_plte", inserted in the given relative order.
+    "before_plte", "between_plte_trns", "after_plte" (after tRNS when there is
+    one) or "after_idat" (after the last IDAT), inserted in the given relative
+    order. A "between_plte_trns" chunk is written right after PLTE, so ahead
+    of tRNS when there is one; with no palette it raises rather than being
+    dropped.
     """
+    if palette is None and any(pos == "between_plte_trns" for pos, _, _ in extra_chunks):
+        raise ValueError("a between_plte_trns chunk needs a palette")
     channels = _CHANNELS[color_type]
     sample_bytes, stride = pack_samples(pixels, bit_depth, channels)
 
@@ -123,6 +129,9 @@ def build_png(
             parts.append(raw_chunk(t, d))
     if palette is not None:
         parts.append(raw_chunk("PLTE", palette))
+        for pos, t, d in extra_chunks:
+            if pos == "between_plte_trns":
+                parts.append(raw_chunk(t, d))
     if trns is not None:
         parts.append(raw_chunk("tRNS", trns))
     for pos, t, d in extra_chunks:
@@ -138,6 +147,9 @@ def build_png(
         )
         parts.append(raw_chunk("IDAT", compressed[offset:end]))
         offset = end
+    for pos, t, d in extra_chunks:
+        if pos == "after_idat":
+            parts.append(raw_chunk(t, d))
 
     parts.append(raw_chunk("IEND", b""))
     return b"".join(parts)

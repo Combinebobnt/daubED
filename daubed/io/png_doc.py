@@ -71,7 +71,15 @@ from daubed.io.ext_chunks import (
     build_phys,
 )
 from daubed.io.png_chunks import Chunk, PngError, read_chunks
-from daubed.io.png_codec import CHANNELS_BY_COLOR_TYPE, PngImage, decode, encode
+from daubed.io.png_codec import (
+    CHANNELS_BY_COLOR_TYPE,
+    IDAT_MARKER,
+    PngImage,
+    decode,
+    drop_trailing_idat_marker,
+    encode,
+    idat_index,
+)
 
 #: What the program calls a PNG. The file dialog's labels are derived from
 #: each codec's own name rather than written out again per dialog, so this is
@@ -87,8 +95,9 @@ BEFORE_PLTE = frozenset({"cHRM", "gAMA", "iCCP", "sBIT", "sRGB"})
 # ... and ones that must come after PLTE (if present) but before IDAT.
 AFTER_PLTE_BEFORE_IDAT = frozenset({"bKGD", "hIST", "tRNS"})
 
-#: One entry in the reconstructed pre-IDAT sequence: either the literal string
-#: "PLTE"/"tRNS" marking where the codec places those, or an (name, payload)
+#: One entry in the reconstructed chunk sequence: either the literal string
+#: "PLTE"/"tRNS"/"IDAT" marking where the codec places those (no "IDAT" means
+#: the image data follows every slot), or an (name, payload)
 #: pair for an ancillary chunk. Payloads travel in the slot rather than being
 #: referenced by index into a parallel list, so nothing can desynchronise when
 #: a chunk is inserted or dropped partway through.
@@ -417,15 +426,15 @@ def _rebuild_slots(
     dropped: set[str],
     ancillary: Sequence[tuple[str, bytes]] | None = None,
 ) -> list[Slot]:
-    """Reconstruct the pre-IDAT sequence as a list of slots.
+    """Reconstruct the recorded chunk sequence as a list of slots.
 
     `ancillary` overrides the payloads without touching the pairing logic, for
     a caller that has rewritten some of them (a palette reorder remapping bKGD
     and hIST). It must be the same sequence in the same order, since the
     pairing walks it in step with the recorded order.
 
-    A slot is either the string "PLTE"/"tRNS", a marker for where the codec
-    should place those, or an (name, payload) pair for an ancillary chunk.
+    A slot is either the string "PLTE"/"tRNS"/"IDAT", a marker for where the
+    codec should place those, or an (name, payload) pair for an ancillary chunk.
 
     Payloads travel *in* the slots rather than being referenced by index into a
     parallel list. An earlier version indexed into a separately-built ancillary
@@ -440,7 +449,7 @@ def _rebuild_slots(
     profile change the colour chunks), so it is skipped. Pairing by position
     instead shifted every later payload one slot earlier, which wrote a `bKGD`
     ahead of `PLTE`, an order the PNG spec forbids. Anything the recorded
-    order does not account for is appended rather than lost.
+    order does not account for is kept, just ahead of the image data.
     """
     if source is None:
         return []
@@ -453,17 +462,18 @@ def _rebuild_slots(
     original = list(payloads)
     position = 0
     for entry in source.chunk_order:
-        if entry in ("PLTE", "tRNS"):
+        if entry in ("PLTE", "tRNS", IDAT_MARKER):
             slots.append(entry)
         elif position < len(original) and original[position][0] == entry:
             name, data = original[position]
             position += 1
             if name not in dropped:
                 slots.append((name, data))
-    for name, data in original[position:]:
-        if name not in dropped:
-            slots.append((name, data))
-    return slots
+    leftover: list[Slot] = [
+        (name, data) for name, data in original[position:] if name not in dropped
+    ]
+    end = idat_index(slots)
+    return slots[:end] + leftover + slots[end:]
 
 
 def _remap_for_reorder(
@@ -522,6 +532,22 @@ def _recoloured_in_place(doc: Document, written_palette: Palette | None) -> bool
     )
 
 
+def _ahead_of_palette(slots: Sequence[Slot]) -> int:
+    """Where a newly added chunk the spec wants before PLTE goes: ahead of the
+    palette and of anything that must follow it, and always before the image
+    data, so a chunk kept after IDAT (a misplaced `bKGD`) is no anchor."""
+    end = idat_index(slots)
+    return next(
+        (
+            i
+            for i, slot in enumerate(slots[:end])
+            if slot in ("PLTE", "tRNS")
+            or (not isinstance(slot, str) and slot[0] in AFTER_PLTE_BEFORE_IDAT)
+        ),
+        end,
+    )
+
+
 def _insert_palette_slots(
     slots: list[Slot],
     needs_plte: bool,
@@ -538,25 +564,39 @@ def _insert_palette_slots(
     that are already correct: a chunk the spec doesn't constrain relative to
     PLTE (pHYs, grAb, tEXt) would be treated as belonging before it, silently
     moving PLTE later in a good share of real files.
+
+    A recorded tRNS position is kept the same way and for the same reason:
+    the spec only orders tRNS after PLTE and before the image data, so a chunk
+    it does not constrain (grAb, tEXt) can sit between PLTE and tRNS. A
+    recorded tRNS that breaks that order (ahead of PLTE, after the image data,
+    or a second one) is repaired by putting a single tRNS right after PLTE.
     """
     without = [s for s in slots if s not in ("PLTE", "tRNS")]
     if not needs_plte:
         return without
 
     if "PLTE" in slots:
-        # Keep the original position; re-derive only whether tRNS follows it.
+        if (
+            needs_trns
+            and slots.count("tRNS") == 1
+            and slots.index("PLTE") < slots.index("tRNS") < idat_index(slots)
+        ):
+            # One recorded tRNS in a spec-valid place keeps it.
+            return list(slots)
+        # Otherwise keep PLTE where it was and put one tRNS straight after it.
         kept: list[Slot] = [s for s in slots if s != "tRNS"]
         if needs_trns:
             kept.insert(kept.index("PLTE") + 1, "tRNS")
         return kept
 
+    end = idat_index(without)
     position = next(
         (
             i
-            for i, slot in enumerate(without)
+            for i, slot in enumerate(without[:end])
             if not isinstance(slot, str) and slot[0] in AFTER_PLTE_BEFORE_IDAT
         ),
-        len(without),
+        end,
     )
     inserted: list[Slot] = ["PLTE"]
     if needs_trns:
@@ -589,15 +629,7 @@ def _apply_offsets(slots: list[Slot], offsets: Point | None) -> list[Slot]:
     # grAb is a private chunk the spec doesn't order relative to PLTE, but
     # real files mostly carry it first, before PLTE, so a
     # newly-added one goes there too rather than trailing at the end.
-    position = next(
-        (
-            i
-            for i, slot in enumerate(slots)
-            if slot in ("PLTE", "tRNS")
-            or (not isinstance(slot, str) and slot[0] in AFTER_PLTE_BEFORE_IDAT)
-        ),
-        len(slots),
-    )
+    position = _ahead_of_palette(slots)
     return slots[:position] + [(GRAB_CHUNK_TYPE, payload)] + slots[position:]
 
 
@@ -635,15 +667,7 @@ def _apply_resolution(slots: list[Slot], resolution: Resolution | None) -> list[
     if payload is None:
         return slots
 
-    position = next(
-        (
-            i
-            for i, slot in enumerate(slots)
-            if slot in ("PLTE", "tRNS")
-            or (not isinstance(slot, str) and slot[0] in AFTER_PLTE_BEFORE_IDAT)
-        ),
-        len(slots),
-    )
+    position = _ahead_of_palette(slots)
     return slots[:position] + [(PHYS_CHUNK_TYPE, payload)] + slots[position:]
 
 
@@ -690,15 +714,7 @@ def _insert_colour_chunks(slots: list[Slot], chunks: dict[str, bytes]) -> list[S
     missing = [(name, data) for name, data in chunks.items() if name not in present]
     if not missing:
         return slots
-    position = next(
-        (
-            i
-            for i, slot in enumerate(slots)
-            if slot in ("PLTE", "tRNS")
-            or (not isinstance(slot, str) and slot[0] in AFTER_PLTE_BEFORE_IDAT)
-        ),
-        len(slots),
-    )
+    position = _ahead_of_palette(slots)
     return slots[:position] + missing + slots[position:]
 
 
@@ -885,6 +901,8 @@ def _save_consequences(
             name, data = slot
             chunk_order.append(name)
             ordered_ancillary.append(Chunk(name, data))
+    # An edit that dropped every chunk after the image data leaves a bare marker.
+    drop_trailing_idat_marker(chunk_order)
     return chunk_order, ordered_ancillary
 
 

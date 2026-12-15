@@ -204,7 +204,8 @@ def _write_plan(doc: Document, flat: np.ndarray | None = None) -> PictureWritePl
         else:
             indices = np.ascontiguousarray(flat)
         if indices is not None:
-            covered = palette.alphas[indices] != 0
+            # The LUT is padded to 256, so an index past the palette's end is a gap.
+            covered = palette.opaque_lut[indices]
             if gap is not None:
                 covered &= ~gap
 

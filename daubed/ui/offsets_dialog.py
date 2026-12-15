@@ -1046,6 +1046,10 @@ class OffsetsDialog(ToolWindowDialog):
         for button, key in self._copy_buttons():
             action = self._window._actions.get(key)
             button.setEnabled(action is not None and action.isEnabled())
+            # Re-read each time: a greyed action's tip is its reason, which
+            # must not outlive the state that put it there.
+            if action is not None:
+                button.setToolTip(action.statusTip())
         copied = self._window.copied_offsets
         self.copied_label.setText(
             NOTHING_COPIED_TEXT

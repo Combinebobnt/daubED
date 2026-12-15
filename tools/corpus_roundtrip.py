@@ -35,6 +35,8 @@ import argparse
 import dataclasses
 import io
 import json
+import re
+import string
 import sys
 import tempfile
 import zipfile
@@ -54,6 +56,7 @@ from daubed.core.layer import PixelKind  # noqa: E402
 from daubed.core.selection import Selection  # noqa: E402
 from daubed.io import (  # noqa: E402
     apng_doc,
+    bmp_codec,
     bmp_doc,
     daub_doc,
     doom_codec,
@@ -63,6 +66,7 @@ from daubed.io import (  # noqa: E402
     png_chunks,
     png_codec,
     png_doc,
+    tga_codec,
     tga_doc,
     tiff_doc,
 )
@@ -85,6 +89,7 @@ FIDELITY_KEYS = (
     "trns_len",
     "grab",
     "ancillary_order",
+    "post_idat_order",
     "crc_repaired",
     "normalized",
 )
@@ -140,6 +145,36 @@ def _pre_idat_order(chunks: list[png_chunks.Chunk]) -> list[str]:
     return order
 
 
+def _post_idat_order(chunks: list[png_chunks.Chunk]) -> list[str]:
+    """Chunk types after the first IDAT, read off the raw chunk list the way
+    `_pre_idat_order` is; image data (IDAT, and an APNG's fcTL/fdAT) and IEND
+    are left out."""
+    order: list[str] = []
+    seen_idat = False
+    for c in chunks:
+        if c.type == "IDAT":
+            seen_idat = True
+        elif seen_idat and c.type not in ("IEND", "fcTL", "fdAT"):
+            order.append(c.type)
+    return order
+
+
+def _order_mismatches(
+    prefix: str, reencoded: bytes, original_order: list[str], post_order: list[str]
+) -> list[str]:
+    """The ancillary set and order before IDAT, and the order after it."""
+    chunks = png_chunks.read_chunks(reencoded)
+    reencoded_order = _pre_idat_order(chunks)
+    mismatches = []
+    if sorted(original_order) != sorted(reencoded_order):
+        mismatches.append(f"{prefix}ancillary_set")
+    if original_order != reencoded_order:
+        mismatches.append(f"{prefix}ancillary_order")
+    if _post_idat_order(chunks) != post_order:
+        mismatches.append(f"{prefix}post_idat_order")
+    return mismatches
+
+
 def _spec_order_violations(order: list[str]) -> list[str]:
     if "PLTE" not in order:
         return []
@@ -180,7 +215,7 @@ def _colour_facts(img: png_codec.PngImage) -> tuple:
 
 
 def _document_mismatches(
-    img1: png_codec.PngImage, original_order: list[str]
+    img1: png_codec.PngImage, original_order: list[str], post_order: list[str]
 ) -> list[str]:
     """Round-trip a decoded image through the editable document model and
     report what failed to survive.
@@ -215,16 +250,12 @@ def _document_mismatches(
         mismatches.append("doc:phys")
     if _colour_facts(img1) != _colour_facts(img2):
         mismatches.append("doc:colour")
-    reencoded_order = _pre_idat_order(png_chunks.read_chunks(reencoded))
-    if sorted(original_order) != sorted(reencoded_order):
-        mismatches.append("doc:ancillary_set")
-    if original_order != reencoded_order:
-        mismatches.append("doc:ancillary_order")
+    mismatches += _order_mismatches("doc:", reencoded, original_order, post_order)
     return mismatches
 
 
 def _native_mismatches(
-    img1: png_codec.PngImage, original_order: list[str], tmp_dir: Path
+    img1: png_codec.PngImage, original_order: list[str], post_order: list[str], tmp_dir: Path
 ) -> list[str]:
     """PNG -> Document -> .daub -> Document -> PNG, reporting what failed.
 
@@ -268,16 +299,12 @@ def _native_mismatches(
         mismatches.append("native:phys")
     if _colour_facts(img1) != _colour_facts(img2):
         mismatches.append("native:colour")
-    reencoded_order = _pre_idat_order(png_chunks.read_chunks(reencoded))
-    if sorted(original_order) != sorted(reencoded_order):
-        mismatches.append("native:ancillary_set")
-    if original_order != reencoded_order:
-        mismatches.append("native:ancillary_order")
+    mismatches += _order_mismatches("native:", reencoded, original_order, post_order)
     return mismatches
 
 
 def _apng_mismatches(
-    img1: png_codec.PngImage, original_order: list[str], tmp_dir: Path
+    img1: png_codec.PngImage, original_order: list[str], post_order: list[str], tmp_dir: Path
 ) -> tuple[list[str], str]:
     """PNG -> Document -> 1-frame APNG -> Document -> PNG, reporting what
     failed to survive.
@@ -331,12 +358,39 @@ def _apng_mismatches(
         mismatches.append("apng:phys")
     if _colour_facts(img1) != _colour_facts(img2):
         mismatches.append("apng:colour")
-    reencoded_order = _pre_idat_order(png_chunks.read_chunks(reencoded))
-    if sorted(original_order) != sorted(reencoded_order):
-        mismatches.append("apng:ancillary_set")
-    if original_order != reencoded_order:
-        mismatches.append("apng:ancillary_order")
+    mismatches += _order_mismatches("apng:", reencoded, original_order, post_order)
     return mismatches, ""
+
+
+def template_pattern(template: str) -> re.Pattern[str]:
+    """A warning template with every `{field}` matching a number, so a check
+    finds the warning by its constant rather than by repeating its words."""
+    parts = string.Formatter().parse(template)
+    return re.compile("".join(re.escape(lit) + (r"\d+" if f else "") for lit, f, _, _ in parts))
+
+
+def _table_mismatches(
+    prefix: str, doc: Document, doc2: Document, flat: np.ndarray, short_warning: str
+) -> list[str]:
+    """The colour table a BMP or TGA reload carries, against the original
+    palette's RGB. An index past the end of a short palette makes the writer
+    pad the table with black up to the highest index, so the reload is the
+    original followed by black and ends at that index, and the reader has no
+    short table of its own to pad and warn about."""
+    mismatches = []
+    pattern = template_pattern(short_warning)
+    if any(pattern.fullmatch(w) for w in doc2.warnings):
+        mismatches.append(f"{prefix}:short_table")
+    before = doc.palette.to_rgb_bytes()
+    after = doc2.palette.to_rgb_bytes()
+    largest = int(flat.max()) if flat.size else 0
+    if (
+        after[: len(before)] != before
+        or len(after) != max(len(before), 3 * (largest + 1))
+        or any(after[len(before):])
+    ):
+        mismatches.append(f"{prefix}:palette_rgb")
+    return mismatches
 
 
 #: Why a file sits outside the --via-bmp leg. Reported rather than dropped
@@ -394,8 +448,7 @@ def _bmp_mismatches(img1: png_codec.PngImage, tmp_dir: Path) -> tuple[list[str],
             mismatches.append("bmp:indices")
         if doc.save_bit_depth != doc2.save_bit_depth:
             mismatches.append("bmp:bit_depth")
-        if doc.palette.to_rgb_bytes() != doc2.palette.to_rgb_bytes():
-            mismatches.append("bmp:palette_rgb")
+        mismatches += _table_mismatches("bmp", doc, doc2, flat, bmp_codec.SHORT_TABLE_WARNING)
     return mismatches, ""
 
 
@@ -489,8 +542,7 @@ def _tga_mismatches(img1: png_codec.PngImage, tmp_dir: Path) -> tuple[list[str],
     if not truecolour:
         if doc2.save_bit_depth != 8:
             mismatches.append("tga:bit_depth")
-        if doc.palette.to_rgb_bytes() != doc2.palette.to_rgb_bytes():
-            mismatches.append("tga:palette_rgb")
+        mismatches += _table_mismatches("tga", doc, doc2, flat, tga_codec.SHORT_MAP_WARNING)
     return mismatches, ""
 
 
@@ -610,7 +662,8 @@ def _lump_mismatches(img1: png_codec.PngImage, tmp_dir: Path) -> tuple[list[str]
         return [], LUMP_SKIP_MULTI_TRANSPARENT
 
     flat = save_flatten(doc)
-    transparent = alphas[flat] == 0
+    # The LUT is padded to 256: an index past a short palette's end is a gap too.
+    transparent = ~palette.opaque_lut[flat]
     opaque = ~transparent
     mismatches: list[str] = []
 
@@ -630,7 +683,7 @@ def _lump_mismatches(img1: png_codec.PngImage, tmp_dir: Path) -> tuple[list[str]
             comparable = opaque & ~ambiguous
             if not np.array_equal(flat[comparable], pixels2[comparable]):
                 mismatches.append(f"lump:picture{tag}_indices")
-            gap2 = doc2.palette.alphas[pixels2] == 0
+            gap2 = ~doc2.palette.opaque_lut[pixels2]
             if not np.array_equal(transparent[~ambiguous], gap2[~ambiguous]):
                 mismatches.append(f"lump:picture{tag}_transparency_shape")
             offsets = doc.offsets if doc.offsets is not None else Point(0, 0)
@@ -661,15 +714,19 @@ def _convert_mismatches(img1: png_codec.PngImage) -> tuple[list[str], str, bool,
     pre-conversion indices remembered, an unedited round trip returns every
     pixel to the index it came in on, so anything else is a defect rather than
     a warning-worthy event. That includes the file carrying an index past the
-    end of a short PLTE, which used to be bucketed out: such an index resolves
-    to (0, 0, 0, 0) on the way out and the memory is what brings it home.
+    end of a short PLTE: such an index resolves to (0, 0, 0, 0) on the way out
+    and the memory is what brings it home.
 
     **The second leg keeps the fallback measurable rather than letting it go
     dark.** Clearing the memory restores the old first-match behaviour, whose
     property is an agreement rather than a count: every file that renumbered
     warned, and every file that warned renumbered. That stays true whatever
     the corpus holds, where "8 files renumber" goes stale the first time it
-    changes. The two flags returned describe *that* leg.
+    changes. The two flags returned describe *that* leg. A past-end pixel is
+    held to the same agreement: it lands wherever (0, 0, 0, 0) goes, and the
+    warning counts it whenever that is not its own index. Its colour check is
+    that it stays invisible, since its landing entry's RGB is whatever that
+    entry holds; every other pixel must keep its exact straight colour.
 
     This is the *manual* round trip (Image > Convert to Truecolour then
     Convert to Indexed), which is a different path from the save-back one:
@@ -724,29 +781,23 @@ def _convert_mismatches(img1: png_codec.PngImage) -> tuple[list[str], str, bool,
         not np.array_equal(layer.pixels, original)
         for layer, original in zip(fallback.layers, before)
     )
-    # `renumbering_warning` counts with `bincount(...)[:len(palette)]`, so a
-    # pixel past the end of a short PLTE is invisible to it, and such a pixel
-    # comes back on whatever index holds (0,0,0,0). Pre-existing and
-    # understating, so it is excused here rather than counted as a
-    # disagreement the fallback leg is meant to catch.
-    entries = len(palette)
-    out_of_range = any(
-        original.size and int(original.max()) >= entries for original in before
-    )
-    if not out_of_range:
-        if renumbered and not warned:
-            mismatches.append("convert:renumbered_silently")
-        if warned and not renumbered:
-            mismatches.append("convert:false_alarm")
+    if renumbered and not warned:
+        mismatches.append("convert:renumbered_silently")
+    if warned and not renumbered:
+        mismatches.append("convert:false_alarm")
 
     # Colour identity is the guarantee that holds even when indices move, and
     # it is what makes a renumbering merely worth announcing rather than a
     # corruption. Checked here so a leg about the warning cannot go green
-    # while the picture changed.
+    # while the picture changed. A past-end pixel need only stay invisible.
+    entries = len(palette)
+    landed_palette = fallback.palette
     for layer, original in zip(fallback.layers, before):
-        if not np.array_equal(
-            palette.lut_straight[layer.pixels], palette.lut_straight[original]
-        ):
+        same = np.all(
+            landed_palette.lut_straight[layer.pixels] == palette.lut_straight[original], axis=-1
+        )
+        invisible = (original >= entries) & ~landed_palette.opaque_lut[layer.pixels]
+        if not np.all(same | invisible):
             mismatches.append("convert:colour")
             break
     return mismatches, "", renumbered, warned
@@ -914,11 +965,16 @@ def check_one(
         return result
 
     original_order = _pre_idat_order(original_chunks)
+    post_order = _post_idat_order(original_chunks)
     result["ancillary_order"] = original_order
+    # Only when non-empty, so a baseline taken before this key existed still
+    # compares clean for every file with nothing after IDAT.
+    if post_order:
+        result["post_idat_order"] = post_order
     result["spec_order_violations"] = _spec_order_violations(original_order)
     result["iccp_srgb_coexist"] = "iCCP" in original_order and "sRGB" in original_order
     result["invalidated_by_edit"] = sorted(
-        {kind for t in original_order for kind in edits_invalidating(t)}
+        {kind for t in original_order + post_order for kind in edits_invalidating(t)}
     )
 
     try:
@@ -942,8 +998,6 @@ def check_one(
         result["error"] = f"round-trip failed: {exc}"
         return result
 
-    reencoded_order = _pre_idat_order(png_chunks.read_chunks(reencoded))
-
     mismatches = []
     if not np.array_equal(img1.pixels, img2.pixels):
         mismatches.append("pixels")
@@ -957,14 +1011,11 @@ def check_one(
         mismatches.append("trns")
     if img1.grab != img2.grab:
         mismatches.append("grab")
-    if sorted(original_order) != sorted(reencoded_order):
-        mismatches.append("ancillary_set")
-    if original_order != reencoded_order:
-        mismatches.append("ancillary_order")
+    mismatches += _order_mismatches("", reencoded, original_order, post_order)
 
     if via_document:
         try:
-            mismatches += _document_mismatches(img1, original_order)
+            mismatches += _document_mismatches(img1, original_order, post_order)
         except Exception as exc:
             result["mismatches"] = mismatches
             result["error"] = f"document round-trip failed: {exc}"
@@ -972,7 +1023,7 @@ def check_one(
 
     if via_native is not None:
         try:
-            mismatches += _native_mismatches(img1, original_order, via_native)
+            mismatches += _native_mismatches(img1, original_order, post_order, via_native)
         except Exception as exc:
             result["mismatches"] = mismatches
             result["error"] = f"native round-trip failed: {exc}"
@@ -1010,7 +1061,7 @@ def check_one(
 
     if via_apng is not None:
         try:
-            found, skipped = _apng_mismatches(img1, original_order, via_apng)
+            found, skipped = _apng_mismatches(img1, original_order, post_order, via_apng)
         except Exception as exc:
             result["mismatches"] = mismatches
             result["error"] = f"APNG round-trip failed: {exc}"

@@ -510,6 +510,100 @@ def test_bkgd_survives_an_untouched_writeback_round_trip():
 
 
 # ----------------------------------------------------------------------
+# A chunk between PLTE and tRNS keeps its slot. The spec only orders tRNS
+# after PLTE and before the image data, so a chunk it does not constrain can
+# sit between them, and real sprite sets carry that order. tEXt rather than
+# grAb, because grAb has its own rewrite path that could hide a slot bug.
+# ----------------------------------------------------------------------
+
+_TEXT = b"Comment\x00between"
+
+
+def _between_fixture(between: tuple, after: tuple = (), seed: int = 90) -> bytes:
+    rng = np.random.default_rng(seed)
+    return png_fixtures.build_png(
+        4,
+        4,
+        8,
+        3,
+        rng.integers(0, 16, size=(4, 4), dtype=np.uint8),
+        palette=bytes(rng.integers(0, 256, size=48, dtype=np.uint8)),
+        trns=bytes([0, 128, 255, 255]),
+        extra_chunks=tuple(("between_plte_trns", t, d) for t, d in between)
+        + tuple(("after_plte", t, d) for t, d in after),
+    )
+
+
+def test_an_untouched_round_trip_keeps_a_chunk_between_plte_and_trns():
+    data = _between_fixture(between=(("tEXt", _TEXT),))
+    assert _pre_idat_order(data) == ["PLTE", "tEXt", "tRNS"]
+
+    _img1, _doc, reencoded, _img2 = _round_trip(data)
+    assert _pre_idat_order(reencoded) == ["PLTE", "tEXt", "tRNS"]
+
+
+def test_two_chunks_between_plte_and_trns_and_one_after_keep_their_order():
+    """Catches a fix that keeps tRNS after the first chunk, or one that moves
+    the chunks after tRNS together."""
+    data = _between_fixture(
+        between=(("tEXt", _TEXT), ("tIME", bytes([7, 234, 12, 15, 1, 2, 3]))),
+        after=(("bKGD", bytes([3])),),
+    )
+    expected = ["PLTE", "tEXt", "tIME", "tRNS", "bKGD"]
+    assert _pre_idat_order(data) == expected
+
+    _img1, _doc, reencoded, _img2 = _round_trip(data)
+    assert _pre_idat_order(reencoded) == expected
+
+
+def test_a_palette_edit_that_drops_bkgd_from_between_keeps_trns_after_the_rest():
+    """A longer palette renumbers nothing but changes the entry count, so bKGD
+    goes. The edit keeps `trns_length` and a transparent entry, so tRNS is
+    still written and has to land where it was, after tEXt."""
+    data = _between_fixture(between=(("bKGD", bytes([3])), ("tEXt", _TEXT)))
+    assert _pre_idat_order(data) == ["PLTE", "bKGD", "tEXt", "tRNS"]
+
+    doc = document_from_png(png_codec.decode(data))
+    loaded = doc.palette
+    longer = np.vstack([loaded.entries, np.array([[1, 2, 3, 255]], dtype=np.uint8)])
+    commands.set_palette(doc, Palette(entries=longer, trns_length=loaded.trns_length))
+    assert doc.palette.trns_length == 4 and doc.palette.entries[0, 3] == 0
+
+    order = _pre_idat_order(png_codec.encode(document_to_png(doc)))
+    assert "bKGD" not in order  # the save took the drop path
+    assert order == ["PLTE", "tEXt", "tRNS"]
+
+
+def test_removing_every_alpha_drops_trns_and_keeps_the_chunk_after_plte():
+    data = _between_fixture(between=(("tEXt", _TEXT),))
+    doc = document_from_png(png_codec.decode(data))
+    opaque = doc.palette.entries.copy()
+    opaque[:, 3] = 255
+    commands.set_palette(doc, Palette(entries=opaque))
+
+    reencoded = png_codec.encode(document_to_png(doc))
+    assert _pre_idat_order(reencoded) == ["PLTE", "tEXt"]
+
+
+@pytest.mark.parametrize(
+    "recorded",
+    [
+        ["tRNS", "PLTE", ("tEXt", _TEXT)],
+        ["PLTE", ("tEXt", _TEXT), png_codec.IDAT_MARKER, "tRNS"],
+        ["PLTE", "tRNS", ("tEXt", _TEXT), "tRNS"],
+    ],
+    ids=["trns-before-plte", "trns-after-idat", "two-trns"],
+)
+def test_a_recorded_trns_out_of_spec_order_is_repaired(recorded):
+    """These orders reach the save only from a hand-written file or a `.daub`
+    manifest, so the function is called directly."""
+    slots = png_doc._insert_palette_slots(list(recorded), needs_plte=True, needs_trns=True)
+
+    assert slots.count("tRNS") == 1
+    assert slots.index("tRNS") == slots.index("PLTE") + 1
+
+
+# ----------------------------------------------------------------------
 # The exception carved out of that drop: a palette *reorder* is the one
 # palette edit where bKGD and hIST have an exact answer, because a permutation
 # preserves the colour multiset and the old-to-new index mapping is known.
@@ -1634,3 +1728,109 @@ def test_a_greyscale_source_saved_back_as_greyscale_still_warns_its_trns_is_lost
     )
     assert document_to_png(doc).color_type == 0
     assert png_doc.TRNS_DROPPED_WARNING.format(color_type=0) in doc.warnings
+
+
+# ----------------------------------------------------------------------
+# Chunks after the image data
+# ----------------------------------------------------------------------
+
+_AFTER_TEXT = b"Comment\x00after the pixels"
+_FOUR_COLOURS = np.array(
+    [[10, 200, 30], [200, 10, 30], [30, 10, 200], [250, 250, 10]], dtype=np.uint8
+)
+
+
+def _around_idat(data: bytes) -> tuple[list[str], list[str]]:
+    """Chunk types before the first IDAT and after the last, IHDR/IEND left out."""
+    types = [c.type for c in png_chunks.read_chunks(data)]
+    first, last = types.index("IDAT"), len(types) - 1 - types[::-1].index("IDAT")
+    return types[1:first], types[last + 1 : -1]
+
+
+def _rgb_with_text_after(*extra) -> bytes:
+    pixels = _FOUR_COLOURS[np.arange(16) % 4].reshape(4, 4, 3)
+    return png_fixtures.build_png(
+        4, 4, 8, 2, pixels, extra_chunks=(*extra, ("after_idat", "tEXt", _AFTER_TEXT))
+    )
+
+
+def test_a_document_round_trip_keeps_chunks_after_idat():
+    data = _rgb_with_text_after(("before_plte", "sRGB", bytes([0])))
+    _, _, reencoded, redecoded = _round_trip(data)
+    assert redecoded.chunk_order == ["sRGB", "IDAT", "tEXt"]
+    assert _around_idat(reencoded) == (["sRGB"], ["tEXt"])
+    assert _chunks_of(reencoded)["tEXt"] == _AFTER_TEXT
+
+
+def _set_offsets(doc):
+    doc.offsets = Point(3, -4)
+
+
+def _set_resolution(doc):
+    doc.resolution = Resolution(x=Fraction(2835), y=Fraction(2835), unit=ResolutionUnit.METRE)
+
+
+def _set_profile(doc):
+    from daubed.core.color_profile import ColorProfile
+
+    doc.color_profile = ColorProfile(gamma=55556)
+
+
+def _to_indexed(doc):
+    entries = np.zeros((4, 4), dtype=np.uint8)
+    entries[:, :3] = _FOUR_COLOURS
+    entries[:, 3] = 255
+    commands.convert_to_indexed(doc, Palette(entries=entries))
+
+
+@pytest.mark.parametrize(
+    "edit, added",
+    [
+        (_set_offsets, {"grAb"}),
+        (_set_resolution, {"pHYs"}),
+        (_set_profile, {"gAMA"}),
+        (_to_indexed, {"PLTE"}),
+    ],
+    ids=["offsets", "resolution", "profile", "indexed"],
+)
+def test_a_chunk_added_to_a_file_with_chunks_after_idat_lands_before_it(edit, added):
+    doc = document_from_png(png_codec.decode(_rgb_with_text_after()))
+    edit(doc)
+    before, after = _around_idat(png_codec.encode(document_to_png(doc)))
+    assert added <= set(before)
+    assert after == ["tEXt"]
+
+
+def test_a_kept_bkgd_after_idat_is_not_the_anchor_for_a_new_phys():
+    data = _rgb_with_text_after(("after_idat", "bKGD", bytes(6)))
+    doc = document_from_png(png_codec.decode(data))
+    assert doc.source.chunk_order == ("IDAT", "bKGD", "tEXt")
+    _set_resolution(doc)
+    assert _around_idat(png_codec.encode(document_to_png(doc))) == (
+        ["pHYs"],
+        ["bKGD", "tEXt"],
+    )
+
+
+def test_a_payload_the_order_does_not_account_for_lands_before_idat():
+    import dataclasses
+
+    doc = document_from_png(png_codec.decode(_rgb_with_text_after()))
+    doc.source = dataclasses.replace(
+        doc.source, ancillary=(*doc.source.ancillary, ("zTXt", b"k\x00\x00x"))
+    )
+    assert _around_idat(png_codec.encode(document_to_png(doc))) == (["zTXt"], ["tEXt"])
+
+
+def test_an_edit_dropping_every_chunk_after_idat_leaves_no_bare_marker():
+    data = png_fixtures.build_png(
+        4,
+        4,
+        8,
+        2,
+        _FOUR_COLOURS[np.arange(16) % 4].reshape(4, 4, 3),
+        extra_chunks=(("after_idat", "pHYs", struct.pack(">IIB", 2835, 2835, 1)),),
+    )
+    doc = document_from_png(png_codec.decode(data))
+    doc.resolution = None
+    assert document_to_png(doc).chunk_order == []

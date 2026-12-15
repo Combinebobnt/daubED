@@ -736,6 +736,7 @@ def test_the_view_menu_exposes_the_zoom_and_visibility_commands(window):
         "&Rulers",
         "Ruler &Steps",
         "Aspect-Corrected &View",
+        "Pi&xel Aspect",
         "&Mirror",
         "&Tiling",
         "A&nimation",
@@ -748,6 +749,12 @@ def test_the_view_menu_exposes_the_zoom_and_visibility_commands(window):
     assert _labels(submenus["Ruler &Steps"]) == [
         "&Decimal (1, 2, 5, 10)",
         "&Powers of Two (2, 4, 8, 16)",
+    ]
+    assert _labels(submenus["Pi&xel Aspect"]) == [
+        "&320x200 on 4:3   (1.2 tall)",
+        "&256x224 on 4:3   (1.17 wide)",
+        "&160x200 on 4:3   (1.67 wide)",
+        "&Custom...",
     ]
     assert _labels(submenus["&Mirror"]) == [
         "Mirror &Horizontally",
@@ -796,14 +803,15 @@ def test_the_view_menu_exposes_the_zoom_and_visibility_commands(window):
 
 
 def test_the_view_menu_mnemonics_are_unique(window):
-    """The top level and each of the five grouping submenus. A dock toggle
-    has no mnemonic (its text is the dock's flipping title), so those rows
-    are left out rather than counted as a clash."""
+    """The top level and each of its grouping submenus. A dock toggle has no
+    mnemonic (its text is the dock's flipping title), so those rows are left
+    out rather than counted as a clash."""
     view = window.menuBar().actions()[2].menu()
     submenus = _view_submenus(window)
     for menu in (
         view,
         submenus["Ruler &Steps"],
+        submenus["Pi&xel Aspect"],
         submenus["&Mirror"],
         submenus["&Tiling"],
         submenus["A&nimation"],
@@ -813,7 +821,7 @@ def test_the_view_menu_mnemonics_are_unique(window):
         texts = [t for t in _labels(menu) if "&" in t]
         keys = [t[t.index("&") + 1].lower() for t in texts]
         assert len(set(keys)) == len(keys), (menu.title(), keys)
-    assert len([t for t in _labels(view) if "&" in t]) == 17
+    assert len([t for t in _labels(view) if "&" in t]) == 18
 
 
 def test_the_image_menu_mnemonics_are_unique(window):
@@ -839,7 +847,7 @@ def test_every_view_submenu_carries_a_status_tip(window):
         if not menu.menuAction().statusTip()
     ]
     assert missing == []
-    assert len(_view_submenus(window)) == 8
+    assert len(_view_submenus(window)) == 9
 
 
 def _menu_bar_submenus(window):
@@ -3406,6 +3414,150 @@ def test_the_zoom_readout_says_when_pixels_are_drawn_tall(window):
     window._actions["view-pixel-aspect"].setChecked(False)
     assert window._zoom_label.text() == "500%"
     assert MainWindow._format_zoom_readout(2.0, Fraction(3, 2)) == "200% (1.5 tall)"
+    assert MainWindow._format_zoom_readout(4.0, Fraction(3, 5)) == "400% (1.67 wide)"
+    assert MainWindow._format_zoom_readout(1.0, Fraction(6, 7)) == "100% (1.17 wide)"
+
+
+def _pixel_aspect_rows(window):
+    """View > Pixel Aspect's rows, `(text, checked)`, separator left out."""
+    menu = _view_submenus(window)["Pi&xel Aspect"]
+    return [(a.text(), a.isChecked()) for a in menu.actions() if not a.isSeparator()]
+
+
+def _pixel_aspect_row(window, start):
+    menu = _view_submenus(window)["Pi&xel Aspect"]
+    return next(a for a in menu.actions() if a.text().startswith(start))
+
+
+def test_picking_a_pixel_aspect_turns_the_view_on_and_off_keeps_it(window):
+    window._adopt_document(_indexed_document(), None)
+    window.canvas.set_zoom_index(ZOOM_STEPS.index(4.0))
+    assert not window._aspect_action.isChecked()
+    assert window.pixel_aspect_choice == Fraction(6, 5)
+    assert _pixel_aspect_rows(window)[0] == ("&320x200 on 4:3   (1.2 tall)", True)
+
+    _pixel_aspect_row(window, "&160x200").trigger()
+    assert window._aspect_action.isChecked()
+    assert window.canvas.pixel_aspect == Fraction(3, 5)
+    assert window._zoom_label.text() == "400% (1.67 wide)"
+    assert [checked for _text, checked in _pixel_aspect_rows(window)] == [
+        False, False, True, False
+    ]
+
+    window._aspect_action.setChecked(False)
+    assert window.canvas.pixel_aspect == 1
+    assert window._zoom_label.text() == "400%"
+    # Off keeps the shape ticked, and on again shows it.
+    assert _pixel_aspect_row(window, "&160x200").isChecked()
+    window._aspect_action.setChecked(True)
+    assert window.canvas.pixel_aspect == Fraction(3, 5)
+
+
+def test_the_pixel_aspect_items_are_never_greyed(window):
+    """No image open: a view shape can be picked before there is anything to see."""
+    menu = _view_submenus(window)["Pi&xel Aspect"]
+    assert menu.menuAction().isEnabled()
+    assert all(a.isEnabled() for a in menu.actions())
+
+
+def test_the_pixel_aspect_choice_persists_as_a_diff(qapp, settings, prompt):
+    from daubed.ui.settings import KEY_PIXEL_ASPECT
+
+    first = MainWindow(settings=settings)
+    try:
+        _pixel_aspect_row(first, "&256x224").trigger()
+        assert settings.pixel_aspect == "6/7"
+    finally:
+        first.close()
+        first.deleteLater()
+    second = MainWindow(settings=settings)
+    try:
+        assert second.pixel_aspect_choice == Fraction(6, 7)
+        assert second._aspect_action.isChecked()
+        assert second.canvas.pixel_aspect == Fraction(6, 7)
+        assert _pixel_aspect_row(second, "&256x224").isChecked()
+        _pixel_aspect_row(second, "&320x200").trigger()
+        # The default is held by storing nothing.
+        assert not settings.backend.contains(KEY_PIXEL_ASPECT)
+    finally:
+        second.close()
+        second.deleteLater()
+
+
+def test_a_stored_pixel_aspect_the_view_cannot_show_opens_as_the_default(
+    qapp, settings, prompt
+):
+    from daubed.ui.settings import KEY_PIXEL_ASPECT
+
+    for stored in ("9/2", "1", "junk"):
+        settings.backend.setValue(KEY_PIXEL_ASPECT, stored)
+        window = MainWindow(settings=settings)
+        try:
+            assert window.pixel_aspect_choice == Fraction(6, 5), stored
+            assert _pixel_aspect_row(window, "&320x200").isChecked()
+        finally:
+            window.close()
+            window.deleteLater()
+
+
+def test_a_stored_custom_pixel_aspect_opens_ticked_and_named(qapp, settings, prompt):
+    settings.pixel_aspect = "4/3"
+    window = MainWindow(settings=settings)
+    try:
+        assert window.pixel_aspect_choice == Fraction(4, 3)
+        assert _pixel_aspect_rows(window)[-1] == ("&Custom (1.33 tall)...", True)
+        assert not any(checked for _text, checked in _pixel_aspect_rows(window)[:-1])
+    finally:
+        window.close()
+        window.deleteLater()
+
+
+def test_custom_pixel_aspect_ok_ticks_custom_and_names_the_shape(window, pixel_aspect_prompt):
+    pixel_aspect_prompt.answer = Fraction(4, 3)
+    _pixel_aspect_row(window, "&Custom").trigger()
+    assert pixel_aspect_prompt.asked == [(Fraction(6, 5),)]
+    assert window.pixel_aspect_choice == Fraction(4, 3)
+    assert window._aspect_action.isChecked()
+    assert window.canvas.pixel_aspect == Fraction(4, 3)
+    assert _pixel_aspect_rows(window) == [
+        ("&320x200 on 4:3   (1.2 tall)", False),
+        ("&256x224 on 4:3   (1.17 wide)", False),
+        ("&160x200 on 4:3   (1.67 wide)", False),
+        ("&Custom (1.33 tall)...", True),
+    ]
+
+
+def test_cancelling_custom_pixel_aspect_leaves_the_ticks_as_they_were(
+    window, pixel_aspect_prompt
+):
+    """Qt ticks a checkable row before `triggered` fires, so the ticks are put
+    back from the choice after the dialog, whatever it answered."""
+    pixel_aspect_prompt.answer = None
+    _pixel_aspect_row(window, "&Custom").trigger()
+    assert _pixel_aspect_rows(window) == [
+        ("&320x200 on 4:3   (1.2 tall)", True),
+        ("&256x224 on 4:3   (1.17 wide)", False),
+        ("&160x200 on 4:3   (1.67 wide)", False),
+        ("&Custom...", False),
+    ]
+    assert not window._aspect_action.isChecked()
+
+    pixel_aspect_prompt.answer = Fraction(4, 3)
+    _pixel_aspect_row(window, "&Custom").trigger()
+    pixel_aspect_prompt.answer = None
+    _pixel_aspect_row(window, "&Custom").trigger()
+    assert _pixel_aspect_rows(window)[-1] == ("&Custom (1.33 tall)...", True)
+    assert window.pixel_aspect_choice == Fraction(4, 3)
+
+
+def test_setting_the_pixel_aspect_alone_leaves_the_view_off(window):
+    """The path a settings import takes: the shape and on/off are two rows."""
+    window.set_pixel_aspect_choice(Fraction(3, 5))
+    assert not window._aspect_action.isChecked()
+    assert window.canvas.pixel_aspect == 1
+    assert _pixel_aspect_row(window, "&160x200").isChecked()
+    with pytest.raises(ValueError, match="pixel aspect"):
+        window.set_pixel_aspect_choice(Fraction(9, 2))
 
 
 def test_a_documents_saved_scroll_survives_toggling_the_aspect_view_elsewhere(window):
@@ -3445,12 +3597,50 @@ def test_a_documents_saved_scroll_survives_toggling_the_aspect_view_elsewhere(wi
         assert abs(centre_row() - before) < 1.0, (aspect_on, before, centre_row())
 
 
-def test_the_tall_readout_fits_its_widest_text_and_the_window_still_fits(qapp):
-    """With the suffix on, the zoom readout widens to its widest text and no
-    further, and the window's minimum still fits the size it opens at."""
-    from PyQt5.QtGui import QFontMetrics
+def test_a_documents_saved_scroll_survives_a_wide_pixel_aspect_set_elsewhere(window):
+    """The horizontal scroll too: a wide pixel stretches across, so a shape
+    picked while another image was showing must bring the saved image back
+    with the same column under the viewport centre."""
+    from PyQt5.QtCore import QPoint
 
-    from daubed.render.viewport import PIXEL_ASPECT_TALL
+    def wide(w):
+        entries = np.array([[0, 0, 0, 255]], dtype=np.uint8)
+        return Document(
+            size=Size(w, 64),
+            kind=PixelKind.INDEX8,
+            layers=[Layer(pixels=np.zeros((64, w), dtype=np.uint8))],
+            palette=Palette(entries=entries),
+        )
+
+    window.resize(*DEFAULT_WINDOW_SIZE)
+    window.show()
+    QApplication.processEvents()
+    window._adopt_document(wide(1600), None)
+    window._adopt_document(wide(1600), None, append=True)
+    window.activate_document(0)
+    canvas = window.canvas
+
+    def centre_column():
+        middle = QPoint(canvas.viewport().width() // 2, canvas.viewport().height() // 2)
+        return canvas.mapToScene(middle).x()
+
+    for shape, on in ((Fraction(3, 5), True), (Fraction(6, 5), True), (Fraction(3, 5), False)):
+        canvas.set_zoom_index(ZOOM_STEPS.index(8.0))
+        canvas.centerOn(800.0, 32.0)
+        before = centre_column()
+        window.activate_document(1)
+        window.set_pixel_aspect_choice(shape)
+        window.set_aspect_corrected_view(on)
+        window.activate_document(0)
+        assert abs(centre_column() - before) < 1.0, (shape, on, before, centre_column())
+
+
+@pytest.mark.parametrize("aspect", [Fraction(6, 5), Fraction(4, 15)], ids=["tall", "widest"])
+def test_the_tall_readout_fits_its_widest_text_and_the_window_still_fits(qapp, aspect):
+    """With the suffix on, the zoom readout widens to its widest text and no
+    further, and the window's minimum still fits the size it opens at. Also
+    for the widest suffix there is, a custom 4/15's `(3.75 wide)`."""
+    from PyQt5.QtGui import QFontMetrics
 
     apply_theme(qapp)
     window = MainWindow()
@@ -3458,10 +3648,11 @@ def test_the_tall_readout_fits_its_widest_text_and_the_window_still_fits(qapp):
         _laid_out(window)
         zoom = window._zoom_label
         square_width = zoom.minimumWidth()
+        window.set_pixel_aspect_choice(aspect)
         window.set_aspect_corrected_view(True)
         _laid_out(window)
         widest = max(
-            (MainWindow._format_zoom_readout(scale, PIXEL_ASPECT_TALL) for scale in ZOOM_STEPS),
+            (MainWindow._format_zoom_readout(scale, aspect) for scale in ZOOM_STEPS),
             key=lambda text: QFontMetrics(zoom.font()).horizontalAdvance(text),
         )
         needed = QFontMetrics(zoom.font()).horizontalAdvance(widest)
@@ -5979,7 +6170,8 @@ def _layout_minimum_width(widget) -> int:
     return widget.minimumWidth() or widget.minimumSizeHint().width()
 
 
-def test_the_status_readouts_never_overlap_at_the_minimum_window_width(qapp):
+@pytest.mark.parametrize("aspect", [None, Fraction(4, 15)], ids=["square", "widest-aspect"])
+def test_the_status_readouts_never_overlap_at_the_minimum_window_width(qapp, aspect):
     """**The window's minimum width used to ignore the status bar entirely**, so
     it narrowed to what the docks needed while the readouts needed far more,
     and below that they painted over one another: `RGB` stamped on the
@@ -5987,10 +6179,14 @@ def test_the_status_readouts_never_overlap_at_the_minimum_window_width(qapp):
 
     Asked for at 300px, which no window can honour, so what is measured is
     whatever minimum the window settles at. Themed first, since the readouts'
-    widths are font advances."""
+    widths are font advances. Also with the widest pixel aspect suffix the
+    zoom readout can carry, a custom 4/15's `(3.75 wide)`."""
     apply_theme(qapp)
     window = MainWindow()
     try:
+        if aspect is not None:
+            window.set_pixel_aspect_choice(aspect)
+            window.set_aspect_corrected_view(True)
         window.resize(300, 800)
         window.show()
         QApplication.processEvents()

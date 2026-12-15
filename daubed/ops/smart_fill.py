@@ -120,6 +120,7 @@ from daubed.core.stamp import blend_through
 from daubed.ops.base import (
     CATEGORY_TEXTURE,
     MENU_EFFECTS,
+    PREVIEW_REVEAL,
     Availability,
     Operation,
     OperationRefused,
@@ -385,8 +386,8 @@ def smart_fill_render(document, values, progress: Progress, *, swallow: bool = T
     `apply` commits this over the selection's bounds and the preview asks it
     for whatever the canvas exposes. The fill cannot be windowed, since every
     step reads the steps before it, so the first call runs it over the whole
-    layer and every later call crops that one result. The cache lives in this
-    closure and nowhere else: a new value makes a new spec, so a changed seed
+    layer and every later call crops that one result. The cache lives in the
+    returned `SmartFillRender` and nowhere else: a new value makes a new spec, so a changed seed
     or patch size can never be answered from an old fill. Nothing runs until
     the first `render`, so building a spec to decide whether to offer a
     Preview checkbox costs no fill at all.
@@ -419,9 +420,10 @@ def smart_fill_hole_render(document, rect: Rect, hole, coverage, values, progres
     )
 
 
-def _hole_render(
-    document, rect, hole, coverage, values, progress, *, swallow: bool, by_parts: bool = False
-):
+def _fill_parameters(rect, hole, values, *, by_parts: bool):
+    """What the fill actually runs with at `values`, as one comparable tuple:
+    `(patch, sample_from, order, area, radius, variation, seed)`, or None when
+    Whole layer's search cannot reach across the hole."""
     patch_size = patch_size_of(values)
     sample_from = choice_value(values, "sample_from", SAMPLE_FROM_CHOICES, DEFAULT_SAMPLE_FROM)
     order = choice_value(
@@ -438,19 +440,101 @@ def _hole_render(
         else:
             needed = needed_radius(rect, patch_size)
         if needed > radius_high:
-            # The dialog raised the patch size past what `availability` checked:
-            # the preview shows the plain layer, `apply` refuses first.
             return None
         radius = max(radius, needed)
-    if not hole.any():
-        return None
-    pixels = document.layers[document.active_index].pixels
-    palette = document.palette
     variation = int(values.get("variation", DEFAULT_VARIATION))
     seed = int(values.get("seed", DEFAULT_SEED))
-    filled: list = []
+    return patch_size, sample_from, order, area, radius, variation, seed
 
-    def fill():
+
+def _hole_render(
+    document, rect, hole, coverage, values, progress, *, swallow: bool, by_parts: bool = False
+):
+    parameters = _fill_parameters(rect, hole, values, by_parts=by_parts)
+    if parameters is None:
+        # The dialog raised the patch size past what `availability` checked:
+        # the preview shows the plain layer, `apply` refuses first.
+        return None
+    if not hole.any():
+        return None
+    return SmartFillRender(
+        document, rect, hole, coverage, values, parameters, progress,
+        swallow=swallow, by_parts=by_parts,
+    )
+
+
+class SmartFillRender:
+    """`render(rect)` for one fill: runs it on the first call, crops it after.
+
+    **It also says whether `apply` may commit it instead of filling again**
+    (`reusable_for`). The dialog's preview runs the whole fill, which takes
+    seconds at the defaults, and OK used to run it once more. A finished
+    preview is reused only when nothing it was built from has moved: the same
+    document, active layer and layer revision, the same selection and palette
+    objects, and values that resolve to the same fill parameters. One
+    cancelled partway, or one that found no patch to copy, never is. The
+    window hands one back as `prepared=` only to an `apply` taking that
+    keyword, so another operation previewing through this class is safe.
+    """
+
+    def __init__(
+        self, document, rect, hole, coverage, values, parameters, progress, *,
+        swallow: bool, by_parts: bool,
+    ) -> None:
+        index = document.active_index
+        layer = document.layers[index]
+        self._document = document
+        self._rect = rect
+        self._hole = hole
+        self._coverage = coverage
+        self._parameters = parameters
+        self._progress = progress
+        self._swallow = swallow
+        self._by_parts = by_parts
+        self._pixels = layer.pixels
+        self._palette = document.palette
+        self._context = (index, layer, layer.revision, document.selection, document.palette)
+        self._revealed = PREVIEW_REVEAL in values
+        self._filled: list = []
+
+    @property
+    def finished(self) -> bool:
+        """Whether the fill ran to the end, whatever it found."""
+        return bool(self._filled)
+
+    @property
+    def swallowed(self) -> bool:
+        """Whether it found no patch and answers the layer's own pixels."""
+        return bool(self._filled) and self._filled[0] is None
+
+    def release(self) -> None:
+        """Drop the finished fill, so it no longer holds a layer's worth of
+        memory. A later call fills again; `finished` reads False."""
+        self._filled.clear()
+
+    def reusable_for(self, document, values) -> bool:
+        """Whether `apply` at `values` on `document` would commit exactly
+        what this render has already built."""
+        if self._by_parts or self._revealed or not self.finished or self.swallowed:
+            return False
+        if document is not self._document:
+            return False
+        index = document.active_index
+        layer = document.layers[index]
+        context = (index, layer, layer.revision, document.selection, document.palette)
+        if any(now is not then for now, then in zip(context[:2], self._context[:2])):
+            return False
+        if context[2] != self._context[2]:
+            return False
+        if any(now is not then for now, then in zip(context[3:], self._context[3:])):
+            return False
+        return (
+            _fill_parameters(self._rect, self._hole, values, by_parts=False) == self._parameters
+        )
+
+    def _fill(self) -> np.ndarray:
+        patch_size, sample_from, order, area, radius, variation, seed = self._parameters
+        pixels, palette, hole, rect = self._pixels, self._palette, self._hole, self._rect
         if palette is not None:
             work = pixels[:, :, None].copy()
             scoring = indexed_scoring(pixels, palette)
@@ -466,7 +550,7 @@ def _hole_render(
             scoring=scoring,
             patch_size=patch_size,
             search_radius=radius,
-            progress=progress,
+            progress=self._progress,
             variation=variation,
             seed=seed,
             sample=sample,
@@ -475,23 +559,21 @@ def _hole_render(
         )
         if palette is not None:
             return work[:, :, 0]
-        return work if coverage is None else blend_through(pixels, work, coverage)
+        return work if self._coverage is None else blend_through(pixels, work, self._coverage)
 
-    def render(rect: Rect) -> np.ndarray:
-        if not filled:
+    def __call__(self, rect: Rect) -> np.ndarray:
+        if not self._filled:
             try:
-                filled.append(fill())
+                self._filled.append(self._fill())
             except NoSourcePatch:
-                if not swallow:
+                if not self._swallow:
                     raise
                 # Answered as "unchanged", so the preview shows the plain
                 # image inside paint and `apply` finds nothing to record.
-                filled.append(None)
-        result = filled[0]
-        source = pixels if result is None else result
+                self._filled.append(None)
+        result = self._filled[0]
+        source = self._pixels if result is None else result
         return source[rect.slices()].copy()
-
-    return render
 
 
 class SmartFillOperation(Operation):
@@ -642,11 +724,19 @@ class SmartFillOperation(Operation):
     def values_refusal(self, document, values) -> str:
         return source_refusal(document, values)
 
-    def apply(self, document, values, progress: Progress) -> bool:
+    def apply(self, document, values, progress: Progress, prepared=None) -> bool:
+        """`prepared` is the dialog's finished preview render, committed in
+        place of a second fill only while `reusable_for` still says yes."""
         reason = source_refusal(document, values)
         if reason:
             raise OperationRefused(reason)
-        render = smart_fill_render(document, values, progress, swallow=False)
+        if prepared is not None and prepared.reusable_for(document, values):
+            render = prepared
+        else:
+            if prepared is not None:
+                # A whole-layer result, freed before a second one is built.
+                prepared.release()
+            render = smart_fill_render(document, values, progress, swallow=False)
         if render is None:
             return False
         write_rect = document.selection.bounds.intersect(document.rect)

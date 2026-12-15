@@ -14,7 +14,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from daubed.core.document import Document
+from daubed.core.document import Document, save_flatten
 from daubed.core.geometry import Size
 from daubed.core.history import commands
 from daubed.core.layer import Layer, PixelKind
@@ -42,6 +42,8 @@ from daubed.io import (
     webp_doc,
 )
 from daubed.io.formats import UnknownFormatError
+from daubed.io.refusal import SaveRefusal
+from tests import past_end_fixtures as pef
 from tests import timing_fixtures as tf
 
 
@@ -628,3 +630,70 @@ def test_load_any_passes_options_only_when_given(tmp_path, monkeypatch):
     formats.load_any(tmp_path / "a.lmp", transparent_index=9)
 
     assert received == [{}, {"transparent_index": 9}]
+
+
+# ----------------------------------------------------------------------
+# An index past the end of a short palette, through every writer
+# ----------------------------------------------------------------------
+
+#: One extension per writing codec, the first it claims in table order.
+_WRITERS = list({m: e for e, m in reversed(formats.CODECS.items()) if m.WRITABLE}.values())
+_WRITERS.sort(key=list(formats.CODECS).index)
+assert _WRITERS, "no writable codec to sweep"
+
+#: Formats that reload such a pixel as truecolour (0, 0, 0, 0), and the one
+#: whose lossy pixels are not compared at all. Every other one keeps the index.
+_RELOAD_TRUECOLOUR = {".ora", ".webp", ".avif"}
+_PIXELS_EXEMPT = {".jpg"}
+#: Writers that refuse such a document rather than save it; none today.
+_REFUSES_PAST_END: set[str] = set()
+
+
+@pytest.mark.parametrize("armed", [False, True], ids=["indexed", "armed"])
+@pytest.mark.parametrize("extension", _WRITERS)
+def test_every_writer_saves_an_index_past_a_short_palette_or_refuses_it(
+    extension, armed, tmp_path
+):
+    """Paint tools cannot make such a pixel, so only a malformed file brings
+    one, and every writer must either refuse by name or save it, never crash.
+    64x64 so the flat and MIPTEX writers take it, and index 180 over 100
+    entries so GIF's padding to 128 cannot hide it. Armed means opened as
+    truecolour with save-back on, which restores the index on save.
+
+    Revert: size GIF's table from `len(palette)` alone, or read
+    `palette.alphas[indices]` in `picture_doc._write_plan`. Those rows fail.
+    """
+    size = Size(64, 64)
+    doc = pef.past_end_doc(100, 180, transparent=None, size=size, armed=armed)
+    past = pef.past_end_pixels(100, 180, size) == 180
+    path = tmp_path / f"a{extension}"
+
+    refused = formats.refusal_for(doc, path) is not None
+    if not refused:
+        try:
+            formats.save_any(doc, path)
+        except SaveRefusal:
+            refused = True
+    assert refused == (extension in _REFUSES_PAST_END)
+    if refused:
+        return
+    reloaded = formats.load_any(path)
+
+    if extension in _PIXELS_EXEMPT:
+        return
+    flat = save_flatten(reloaded)
+    # The native format keeps an armed document as the truecolour one it is,
+    # with the index still remembered for the save back.
+    if armed and extension == daub_doc.EXTENSION:
+        assert reloaded.kind is PixelKind.RGBA8
+        assert not flat[past].any()
+        (remembered,) = reloaded.former_indices.values()
+        assert (remembered[past] == 180).all()
+    elif extension in _RELOAD_TRUECOLOUR:
+        assert reloaded.kind is PixelKind.RGBA8
+        assert not flat[past].any()
+    elif extension == picture_doc.EXTENSION:
+        assert not reloaded.palette.opaque_lut[flat[past]].any()
+    else:
+        assert reloaded.kind is PixelKind.INDEX8
+        assert (flat[past] == 180).all()

@@ -115,6 +115,7 @@ from daubed.render.viewport import (
     PIXEL_ASPECT_SQUARE,
     ZOOM_STEPS,
     ZoomLadder,
+    axis_factors,
     cell_window,
     displayed_size,
     largest_fitting,
@@ -215,12 +216,23 @@ PIXEL_GRID_MIN_SCALE = 4.0
 PIXEL_GRID_ALPHA = themes.PIXEL_GRID_ALPHA
 PIXEL_GRID_COLOUR = themes.LIGHT_CANVAS.pixel_grid
 
-#: Below this many device pixels per image row, a tall pixel aspect draws hard
-#: uneven rows rather than blended joins even under "auto". At 1.2 or 2.4
-#: device rows per image row (100% and 200% at dpr 1) the blend is wide enough
-#: that some image rows never show their own colour, one in five at 100%, and
-#: a one-pixel line losing its colour is worse than a row one pixel taller.
+#: Below this many device pixels along an image pixel's long side (its height
+#: when tall, its width when wide), a pixel aspect draws hard uneven rows or
+#: columns rather than blended joins even under "auto". At 1.2 or 2.4 device
+#: rows per image row (100% and 200% at dpr 1 and 6/5) the blend is wide
+#: enough that some image rows never show their own colour, one in five at
+#: 100%, and a one-pixel line losing its colour is worse than a row one pixel
+#: taller. The argument is about device pixels per image pixel along the
+#: stretched axis, so it holds for columns unchanged.
 SHARP_ROWS_MIN_DEVICE_PX = 3
+
+#: The short side's floor for sharp rows or columns when it is fractional.
+#: Enlarged to the next whole number and shrunk back, a side under this blends
+#: across more than the one device pixel at each join (1.25 enlarges to 2 and
+#: shrinks by 0.625). At 6/5 it never binds: a long side of 3 has a short one
+#: of 2.5. A longer shape (160x200's 3/5 included) on a fractional devicePixelRatio
+#: reaches it: 3/5 at 100% and dpr 2.25 has 3.75 device columns and 2.25 rows.
+SHARP_SHORT_SIDE_MIN_DEVICE_PX = 2.5
 
 #: Below this on-screen interval, in device pixels, the tiling lattice lines
 #: on that axis are not drawn: ant lines that close together hide the image.
@@ -964,7 +976,7 @@ class CanvasItem(QGraphicsItem):
         #: Square takes the plain blit at every scale; see `_blit`.
         self._pixel_aspect = PIXEL_ASPECT_SQUARE
         #: The composite's sharp-rows enlargements from the last paint, keyed
-        #: on `(stamp, crop, across, rows)`. See `_blit_sharp_rows`.
+        #: on `(stamp, crop, across, down)`. See `_blit_sharp_rows`.
         self._sharp_rows_cache: dict = {}
         self._selection = None
         self._selection_preview = None
@@ -1472,9 +1484,11 @@ class CanvasItem(QGraphicsItem):
 
     @property
     def pixel_aspect(self) -> Fraction:
+        """Height over width of a shown pixel; under 1 is wide."""
         return self._pixel_aspect
 
     def set_pixel_aspect(self, aspect: Fraction) -> None:
+        """Take the view's pixel aspect, height over width; under 1 is wide."""
         if self._pixel_aspect != aspect:
             self._pixel_aspect = Fraction(aspect)
             # A kept enlargement can be tens of megabytes; none fits the new aspect.
@@ -2240,12 +2254,15 @@ class CanvasItem(QGraphicsItem):
         the last paint's enlargement.
 
         One `drawImage` per origin, hinted `smooth`, everywhere but one case:
-        a tall pixel aspect at a scale where an image row is not a whole
-        number of device rows, under the "auto" interpolation, with rows at
-        least `SHARP_ROWS_MIN_DEVICE_PX` tall. There a plain nearest blit
-        draws uneven rows (5, 5, 5, 5, 4 at 400%) and a smooth one blurs the
-        columns too, so `_blit_sharp_rows` enlarges by whole numbers first
-        and lets bilinear sampling blend only the device row at each join.
+        a pixel aspect at a scale where an image pixel's long side is not a
+        whole number of device pixels, under the "auto" interpolation, with
+        that side at least `SHARP_ROWS_MIN_DEVICE_PX` long and the short side
+        whole or at least `SHARP_SHORT_SIDE_MIN_DEVICE_PX`. The long side is
+        the height of a tall pixel and the width of a wide one. There a plain
+        nearest blit draws uneven rows or columns (5, 5, 5, 5, 4 at 400% and
+        6/5) and a smooth one blurs the other axis too, so `_blit_sharp_rows`
+        enlarges by whole numbers first and lets bilinear sampling blend only
+        the device row or column at each join.
 
         **The aspect is tested before any scale is read**, so the square view
         is the plain blit at every devicePixelRatio, fractional ones included.
@@ -2261,10 +2278,18 @@ class CanvasItem(QGraphicsItem):
             )
         ):
             device_sx, device_sy = self._device_scales(painter)
-            rows = row_prescale(device_sy)
-            if rows is not None and device_sy >= SHARP_ROWS_MIN_DEVICE_PX:
+            tall = self._pixel_aspect > 1
+            stretched, short = (device_sy, device_sx) if tall else (device_sx, device_sy)
+            if (
+                row_prescale(stretched) is not None
+                and stretched >= SHARP_ROWS_MIN_DEVICE_PX
+                and (row_prescale(short) is None or short >= SHARP_SHORT_SIDE_MIN_DEVICE_PX)
+            ):
+                # Whole stays whole, fractional rounds up, on both axes.
+                across = row_prescale(device_sx) or max(1, round(device_sx))
+                down = row_prescale(device_sy) or max(1, round(device_sy))
                 self._blit_sharp_rows(
-                    painter, image, source, dest, origins, exposed, device_sx, rows, stamp
+                    painter, image, source, dest, origins, exposed, across, down, stamp
                 )
                 return
         if stamp is not None:
@@ -2282,19 +2307,21 @@ class CanvasItem(QGraphicsItem):
         dest: QRectF,
         origins,
         exposed: QRectF,
-        device_sx: float,
-        rows: int,
+        across: int,
+        down: int,
         stamp=None,
     ) -> None:
         """`_blit`'s sharp rows: crop to what is exposed, enlarge the crop by
-        whole numbers (`rows` down, and across the device scale itself when
-        that is whole, else rounded up the same way), then draw it smoothed.
+        whole numbers (`across` and `down`: each axis's device scale itself
+        when that is whole, else rounded up), then draw it smoothed. The same
+        method draws sharp columns for a wide pixel; nothing in it knows which
+        axis is the stretched one.
 
-        Across a whole device scale, the remaining scale is exactly 1, so
-        bilinear sampling lands on pixel centres and blurs nothing. Down, and
-        across a fractional one (3.75 at 300% and dpr 1.25), it is between
-        about 0.83 and 1, which blends at most the one device row or column
-        straddling each join.
+        Along a whole device scale, the remaining scale is exactly 1, so
+        bilinear sampling lands on pixel centres and blurs nothing. Along the
+        stretched axis, and along a fractional one (3.75 at 300% and dpr
+        1.25), it is between about 0.83 and 1, which blends at most the one
+        device row or column straddling each join.
         (Measured on Qt 5: while it shrinks rows, Qt's bilinear path still
         weighs the next column by 1/256 at each column join, so one device
         column per image column can read one level off, 254 for 255. Drawing
@@ -2319,8 +2346,6 @@ class CanvasItem(QGraphicsItem):
         composite carries a stamp: a preview or Frame View buffer is
         rewritten without one.
         """
-        # The rows' rule across too: whole stays whole, fractional rounds up.
-        across = row_prescale(device_sx) or max(1, round(device_sx))
         width, height = int(dest.width()), int(dest.height())
         sx, sy = int(source.x()), int(source.y())
         kept = self._sharp_rows_cache if stamp is not None else {}
@@ -2338,13 +2363,13 @@ class CanvasItem(QGraphicsItem):
             if right <= left or bottom <= top:
                 continue
             crop = (sx + left, sy + top, right - left, bottom - top)
-            key = (stamp, crop, across, rows)
+            key = (stamp, crop, across, down)
             big = enlarged.get(key)
             if big is None:
                 big = kept.get(key)
             if big is None:
                 big = image.copy(QRect(*crop)).scaled(
-                    crop[2] * across, crop[3] * rows, Qt.IgnoreAspectRatio, Qt.FastTransformation
+                    crop[2] * across, crop[3] * down, Qt.IgnoreAspectRatio, Qt.FastTransformation
                 )
             enlarged[key] = big
             painter.drawImage(
@@ -2476,13 +2501,17 @@ class CanvasItem(QGraphicsItem):
 
     @staticmethod
     def _current_scale(painter: QPainter) -> float:
-        """The horizontal scale currently in the painter's world transform.
+        """The scale of the short side of a pixel in the painter's world
+        transform, the smaller of the two axis scales. That is the zoom for
+        every pixel aspect: the horizontal scale for square and tall pixels,
+        the vertical one for wide pixels.
 
         Taken from the painter rather than from the view, so the item paints
         correctly whoever is driving it, including `QGraphicsView.render()`
         in tests, which paints at a scale the view does not know about.
         """
-        return abs(painter.transform().m11())
+        transform = painter.transform()
+        return min(abs(transform.m11()), abs(transform.m22()))
 
     @staticmethod
     def _device_scales(painter: QPainter) -> tuple[float, float]:
@@ -4030,8 +4059,9 @@ class CanvasWidget(QGraphicsView):
         self.setScene(self._scene)
 
         self._ladder = ZoomLadder()
-        #: Display height of an image pixel over its width; the vertical
-        #: scale is `scale * pixel_aspect`. View state only, never saved.
+        #: Display height of an image pixel over its width, under 1 for wide
+        #: pixels; each axis scale is `scale` times its `axis_factors` term.
+        #: View state only, never saved.
         self._pixel_aspect = PIXEL_ASPECT_SQUARE
         self._compositor: DocumentCompositor | None = None
         self._item = CanvasItem()
@@ -5142,13 +5172,14 @@ class CanvasWidget(QGraphicsView):
 
     @property
     def pixel_aspect(self) -> Fraction:
-        """Display height of one image pixel over its width: 1 for square
-        pixels, 6/5 for the aspect-corrected view."""
+        """Display height of one image pixel over its width; under 1 is wide.
+        1 for square pixels, the chosen shape in the aspect-corrected view."""
         return self._pixel_aspect
 
     def set_pixel_aspect(self, aspect: Fraction) -> None:
-        """Stretch every image pixel to `aspect` times its width, keeping the
-        image point under the viewport centre where it is.
+        """Draw every image pixel `aspect` times as tall as it is wide (height
+        over width; under 1 is wide), keeping the image point under the
+        viewport centre where it is. The zoom stays the pixel's short side.
 
         A view change only: no pixel, file or history entry moves, and the
         zoom does not change, so `zoom_changed` is not emitted.
@@ -5185,7 +5216,8 @@ class CanvasWidget(QGraphicsView):
         a transform is set, so the view can never sit between two steps.
         """
         scale = self._ladder.scale
-        self.setTransform(QTransform.fromScale(scale, scale * float(self._pixel_aspect)))
+        fx, fy = axis_factors(self._pixel_aspect)
+        self.setTransform(QTransform.fromScale(scale * float(fx), scale * float(fy)))
         self._update_scene_rect()
         for item in (self._footprint_item, *self._footprint_ghosts):
             item.set_scale(self._footprint_scale())
@@ -5194,8 +5226,9 @@ class CanvasWidget(QGraphicsView):
 
     def _footprint_scale(self) -> float:
         """The smaller axis scale, so an outline's margin, a device pen width
-        in scene units, is big enough along both axes."""
-        return min(self._ladder.scale, self._ladder.scale * float(self._pixel_aspect))
+        in scene units, is big enough along both axes. That is the ladder scale
+        for every pixel aspect, since the zoom names the pixel's short side."""
+        return self._ladder.scale
 
     def _update_scene_rect(self) -> None:
         """Integer scene rect: the image plus a viewport-relative overscroll
@@ -6410,7 +6443,7 @@ class CanvasWidget(QGraphicsView):
             return
         # A box out in the overscroll margin lands clamped by the new, smaller
         # margin, so its centre can shift: accepted, the image is what one zooms to.
-        # The box is in scene units, so its height stretches the way the image's does.
+        # The box is in scene units, so its long side stretches the way the image's does.
         size = Size(max(1, math.ceil(rect.width())), max(1, math.ceil(rect.height())))
         size = displayed_size(size, self._pixel_aspect)
         moved = self._ladder.set_index(largest_fitting(size, self._viewport_size()))

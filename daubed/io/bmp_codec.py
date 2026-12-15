@@ -99,6 +99,14 @@ PROFILE_NOT_KEPT_WARNING = (
 )
 _PROFILE_HOW = {PROFILE_EMBEDDED: "embeds", PROFILE_LINKED: "links to"}
 
+#: A pixel index past the end of a short colour table, which decode pads with
+#: black. Named so the writer's tests and the corpus harness can match on it.
+SHORT_TABLE_WARNING = (
+    "this BMP uses index {largest} but its colour table has only {entries} "
+    "entries; the table was padded with black rather than the pixels being "
+    "remapped"
+)
+
 #: A refusal to allocate rather than a refusal to parse: a corrupt header can
 #: name dimensions no real image has, and the first thing that would notice is
 #: a multi-gigabyte allocation.
@@ -589,11 +597,7 @@ def decode(data: bytes) -> BmpImage:
         largest = int(pixels.max())
         if largest >= entries:
             palette = palette + bytes(3 * (largest + 1 - entries))
-            warnings.append(
-                f"this BMP uses index {largest} but its colour table has only "
-                f"{entries} entries; the table was padded with black rather "
-                "than the pixels being remapped"
-            )
+            warnings.append(SHORT_TABLE_WARNING.format(largest=largest, entries=entries))
 
     return BmpImage(
         width=header.width,

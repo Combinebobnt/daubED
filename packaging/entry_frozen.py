@@ -18,6 +18,9 @@ first, because one run should show the whole picture.
 **`--smoke` goes one step further** and builds a real `QApplication` and
 `MainWindow`, catching a missing or unloadable Qt platform plugin that
 `--self-check` cannot see because it never touches Qt.
+
+**`--bench`** runs `daubed/perf_bench.py`'s timing bench inside the bundle,
+so a Windows machine with no Python install can produce a report to compare.
 """
 
 from __future__ import annotations
@@ -374,6 +377,14 @@ def main() -> None:
     if "--smoke" in sys.argv:
         reconfigure_check_output()
         sys.exit(_smoke())
+    if "--bench" in sys.argv:
+        # No platform default here, unlike the two modes above: a bench run on
+        # a real desktop must time real repaints. A literal import, so the
+        # bundle carries the module.
+        reconfigure_check_output()
+        from daubed.perf_bench import main as bench_main
+
+        sys.exit(bench_main([arg for arg in sys.argv[1:] if arg != "--bench"]))
 
     from daubed.app import main as app_main
 

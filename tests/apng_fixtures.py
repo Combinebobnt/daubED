@@ -109,7 +109,20 @@ def build_apng(
     Nothing here requires frame 0 to cover the full canvas: a decode test
     wanting a smaller first frame can still build one, the same way a real
     file in the wild might.
+
+    `extra_chunks` holds (position, type, data): "before_plte",
+    "between_plte_trns", "after_plte" (after tRNS when there is one),
+    "before_idat" (between frame 0's fcTL and IDAT), "after_first_idat"
+    (between IDAT and frame 1's fcTL) or "after_idat" (after the last frame).
+    A "between_plte_trns" chunk is written right after PLTE, so ahead of tRNS
+    when there is one; with no palette it raises rather than being dropped.
     """
+    if palette is None and any(pos == "between_plte_trns" for pos, _, _ in extra_chunks):
+        raise ValueError("a between_plte_trns chunk needs a palette")
+
+    def place(where: str) -> None:
+        parts.extend(raw_chunk(t, d) for pos, t, d in extra_chunks if pos == where)
+
     parts = [
         PNG_SIGNATURE,
         raw_chunk("IHDR", build_ihdr(width, height, bit_depth, color_type)),
@@ -119,6 +132,7 @@ def build_apng(
             parts.append(raw_chunk(t, d))
     if palette is not None:
         parts.append(raw_chunk("PLTE", palette))
+        place("between_plte_trns")
     if trns is not None:
         parts.append(raw_chunk("tRNS", trns))
     for pos, t, d in extra_chunks:
@@ -150,10 +164,13 @@ def build_apng(
             pixels, bit_depth, color_type, frame.get("filter_type", 0)
         )
         if index == 0:
+            place("before_idat")
             parts.append(raw_chunk("IDAT", compressed))
+            place("after_first_idat")
         else:
             parts.append(raw_chunk("fdAT", struct.pack(">I", sequence) + compressed))
             sequence += 1
 
+    place("after_idat")
     parts.append(raw_chunk("IEND", b""))
     return b"".join(parts)

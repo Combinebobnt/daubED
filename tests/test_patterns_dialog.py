@@ -151,9 +151,9 @@ def test_grid_dialog_reset_toggle_cancel_accept_and_remember(window, drive_dialo
     previews = []
     apply = window._apply_operation
 
-    def apply_without_preview(name, values):
+    def apply_without_preview(name, values, **kwargs):
         assert window.canvas.preview is None
-        return apply(name, values)
+        return apply(name, values, **kwargs)
 
     monkeypatch.setattr(window, "_apply_operation", apply_without_preview)
 

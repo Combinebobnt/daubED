@@ -1549,3 +1549,19 @@ def test_an_old_daub_recovers_its_resolution_from_its_own_phys_chunk(tmp_path):
     assert loaded.resolution == Resolution(
         x=Fraction(2835), y=Fraction(2835), unit=ResolutionUnit.METRE
     )
+
+
+def test_an_idat_marker_in_the_chunk_order_survives_a_daub_round_trip(tmp_path):
+    """Chunks that followed the image data are recorded with an "IDAT" entry
+    in the order; the native format must carry it like any other entry."""
+    doc = indexed_doc()
+    doc.source = SourceInfo(
+        color_type=3,
+        bit_depth=8,
+        chunk_order=("PLTE", "IDAT", "tEXt"),
+        ancillary=(("tEXt", b"Comment\x00after"),),
+        normalized=False,
+    )
+    loaded = round_trip(doc, tmp_path)
+    assert loaded.source.chunk_order == ("PLTE", "IDAT", "tEXt")
+    assert loaded.source.ancillary == doc.source.ancillary

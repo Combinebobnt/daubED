@@ -334,6 +334,20 @@ def test_gap_pixels_past_a_short_palette_do_not_refuse(tmp_path):
     assert _lands(plan.layers[0].pixels, GAPPY_INDICES, gap=5)
 
 
+def test_an_index_past_the_sources_own_palette_imports_as_a_gap():
+    """Only a malformed file holds one, and it displays as transparent, so it
+    paints nothing. Revert: read `palette.entries[pixels, 3]`, an IndexError."""
+    from tests.past_end_fixtures import past_end_doc
+
+    source = past_end_doc(40, 45)
+    past = source.layers[0].pixels == 45
+    target = indexed_doc(size=source.size, palette=distinct_palette(40, transparent_at=7))
+
+    plan = importing.plan_import(source, target, size=target.size, by_index=True)
+
+    assert (plan.layers[0].pixels[past] == 7).all()
+
+
 def test_paint_on_a_transparent_target_index_lands_as_is_and_is_counted(tmp_path):
     source = _picture(tmp_path, [[(0, [5, 5])], [(0, [3])], []])
     target = indexed_doc(size=Size(3, 2), palette=distinct_palette(256, transparent_at=5))

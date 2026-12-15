@@ -90,8 +90,10 @@ The first public version, published as source only.
   pixel, with COLORMAP, FOGMAP and Boom colormaps read from a WAD, pk3 or
   lump; Apply Colormap and Apply Translation bake a light level or a ZDoom
   `Translation` into the indices with Zandronum's or UZDoom's arithmetic.
-  View > Aspect-Corrected View draws pixels 1.2 times taller, as a 320x200
-  game shows them. Image > Make Brightmap... and Effects > Texture > Normal
+  View > Aspect-Corrected View draws pixels at the shape an old game's
+  screen gives them, picked under View > Pixel Aspect: 1.2 times taller for
+  320x200 games, 1.17 or 1.67 times wider for 256x224 and 160x200 modes, or
+  a custom shape. Image > Make Brightmap... and Effects > Texture > Normal
   Map... build GZDoom brightmaps and normal maps. WADs and pk3s are only
   ever read, never written.
 - **Sprite Check.** Image > Sprite Check... opens a panel that lists likely
@@ -134,7 +136,8 @@ The first public version, published as source only.
   and Simplify Regions. Render: Clouds, Grid, Checkerboard, Stripes and
   Maze. Stylize: Bevel, Emboss, Dither, Pixelate, Crystallize, Oil Paint,
   Pastel, Extremes Gradient, Vignette and Quantize. Texture: Smart Fill
-  (a hole filled from its surroundings), Make Seamless, Relight and Normal Map. Animation: Frame
+  (a hole filled from its surroundings; OK keeps the finished preview's fill
+  instead of running it again), Make Seamless, Relight and Normal Map. Animation: Frame
   Jitter, Gradient Map per Frame and Hue Shift per Frame. Also Style
   Transfer, Displace by Map and Synthesise Texture. Effects that move or
   copy pixels run on indexed images using only the indices already there.
@@ -159,7 +162,8 @@ The first public version, published as source only.
   filterable Keyboard Shortcuts list, the Session Log and Diagnostics. Help >
   Find Command... (`Ctrl+Shift+P`) searches every command, effect, adjustment,
   tool, macro, script and recipe by name, shows where each lives in the
-  menus, and lists one that cannot run right now greyed with the reason.
+  menus, and lists one that cannot run right now greyed with the reason. A
+  greyed menu item explains why in its tooltip.
 - **Safety.** Saving is atomic and keeps the file's permissions; closing or
   quitting asks before discarding unsaved work, unless you turn that off.
   An unhandled error writes a local crash report, with folders named after
@@ -176,4 +180,8 @@ The first public version, published as source only.
 - **macOS download.** A zipped app for Apple Silicon Macs (macOS 14 or
   later), not notarized, built and start-up checked on a hosted macOS
   runner only.
+- **Speed bench.** `daubED --bench` in a downloaded build, or
+  `python -m daubed.perf_bench` from source, times a fixed set of effects,
+  saves, loads and redraws and writes a plain report, `daubED-bench.txt`;
+  `--compare` lines two reports up cell by cell.
 - Licensed GPL-3.0-or-later.

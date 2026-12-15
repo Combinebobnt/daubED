@@ -189,26 +189,48 @@ texture and flat sizes like 64 and 128. The numbers are still image pixels,
 the same ones the status bar shows. Steps of 1, 2, 5 and 10 are the default,
 and the choice is remembered.
 
-**Aspect-Corrected View** draws every pixel 1.2 times taller than wide, the
-way a 320x200 game such as Doom stretches its pixels onto a 4:3 screen, so
-sprites and status bar art can be judged at the shape the game shows them.
-It changes only what the canvas shows: the image, what is saved and the
-history are untouched, and thumbnails and dialog previews stay square. The
-brush outline, selection outline and handles stretch with the image, so they
-still cover what they act on. While it is on, the zoom readout in the status
-bar adds `(1.2 tall)`, and the choice is remembered between sessions.
+**Aspect-Corrected View** draws every pixel at the shape an old game's
+screen gives it, so sprites and status bar art can be judged at the shape
+the game shows them. **Pixel Aspect**, just below it in the View menu, picks
+the shape:
 
-How rows are drawn follows **Zoom smoothing** on the Preferences dialog's
-Canvas tab. On an ordinary screen, rows come out a whole number of screen
-pixels tall only at 250%, 500%, 1000%, 2000% and 4000%. Under Auto, the
-default, the other zooms from 300% up blend the one screen row where two
-image rows meet; 100% and 200% draw hard rows of uneven height instead,
-since a blend that small would hide some one-pixel rows entirely; and the
-steps Auto already smooths (125%, 150%, 175%, 250% and 350%) stay smoothed.
-Nearest draws hard rows at every zoom, uneven except at the whole-row
-zooms, and Smooth smooths the whole image. A high-density screen has more
-screen pixels per image pixel, so there the zooms with whole rows, and the
-ones too small to blend, are different ones.
+- **320x200 on 4:3**, the default: pixels 1.2 times taller than wide, the
+  way Doom and the other 320x200 games stretch them onto a 4:3 screen.
+- **256x224 on 4:3**: pixels 1.17 times wider than tall, as 256x224
+  consoles show them.
+- **160x200 on 4:3**: pixels 1.67 times wider than tall, as 160x200 modes
+  such as C64 multicolour show them.
+- **Custom...** asks for a pixel's width and height, each 1 to 16, anywhere
+  from four times taller than wide to four times wider than tall.
+
+Picking a shape turns the view on; turning the view off keeps the shape for
+next time. It changes only what the canvas shows: the image, what is saved
+and the history are untouched, and thumbnails and dialog previews stay
+square. The brush outline, selection outline and handles stretch with the
+image, so they still cover what they act on. The zoom percentage is the
+pixel's short side: a tall pixel is the zoom wide and stretched taller, a
+wide one is the zoom tall and stretched wider. While the view is on, the
+zoom readout in the status bar adds the shape, such as `(1.2 tall)` or
+`(1.67 wide)`, and both the view and the shape are remembered between
+sessions.
+
+How the stretched side is drawn follows **Zoom smoothing** on the
+Preferences dialog's Canvas tab. A pixel's long side (its height when tall,
+its width when wide) comes out a whole number of screen pixels only at some
+zooms. Under Auto, the default, the other zooms blend the one screen row or
+column where two image pixels meet, as long as the long side is at least 3
+screen pixels and the short side is a whole number of screen pixels or at
+least 2.5; otherwise they draw hard rows or columns of uneven size
+instead, since a blend that small would hide some one-pixel lines entirely;
+and the steps Auto already smooths (125%, 150%, 175%, 250% and 350%) stay
+smoothed. Nearest draws hard rows or columns at every zoom, uneven except at
+the whole ones, and Smooth smooths the whole image. On an ordinary screen at
+320x200's shape, rows are whole at 250%, 500%, 1000%, 2000% and 4000%, 100%
+and 200% draw hard rows, and the other zooms from 300% up blend. At
+160x200's shape, columns are whole at 300%, 600% and the other multiples of
+300%, 100% draws hard columns, and the other zooms from 200% up blend. A
+high-density screen has more screen pixels per image pixel, so there the
+whole zooms, and the ones too small to blend, are different ones.
 
 `View > Panels` shows or hides each part of the window: **Show Toolbar**,
 **Show Tool Options** (the strip of the active tool's options), **Show

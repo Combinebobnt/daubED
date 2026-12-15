@@ -363,12 +363,16 @@ def test_delete_greys_with_its_reason_when_every_layer_is_selected(window):
     assert delete.statusTip() == DELETE_MANY_TIP.format(count=4)
 
 
-def test_a_lone_layer_greys_delete_with_its_own_tip(window):
-    """The last layer is the old case, and keeps the old tip: there is
-    nothing to deselect."""
+def test_a_lone_layer_greys_delete_with_its_own_reason(window):
+    """The last layer is the old case, with its own reason rather than
+    Every Selected's: there is nothing to deselect."""
     window._adopt_document(_indexed_document(), None)
     delete = window._actions["layer-delete"]
     assert not delete.isEnabled()
+    assert delete.statusTip() == "An image needs at least one layer."
+
+    window._actions["layer-add"].trigger()
+    assert delete.isEnabled()
     assert delete.statusTip() == DELETE_TIP
 
 

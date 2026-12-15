@@ -323,6 +323,25 @@ def test_empty_selections_and_stationary_moves_record_nothing():
     assert doc.revision == 0 and doc.history.is_clean and not doc.history.can_undo
 
 
+def _depth_limited_move():
+    """A full-depth chain with a group "Next" beside its last link: moving
+    the last link up steps it into Next, one level too deep."""
+    chain = [group("Root")]
+    for i in range(1, MAX_GROUP_DEPTH):
+        chain.append(group(str(i), chain[-1].uid))
+    deep = layer("Deep", chain[-1].uid)
+    next_group = group("Next", chain[-2].uid)
+    near = layer("Near", next_group.uid)
+    doc = document([deep, near], *chain, next_group, active=0, selected=chain[-1].uid)
+    return doc, chain[-1]
+
+
+def test_a_move_refused_only_by_depth_would_otherwise_move():
+    doc, last = _depth_limited_move()
+    assert commands.nodes_would_move(doc, nodes(last), 1)
+    assert not commands.can_move_nodes(doc, nodes(last), 1)
+
+
 @pytest.mark.parametrize("operation", ["group", "move"])
 def test_depth_overflow_does_not_land_any_part_of_the_edit(operation):
     chain = [group("Root")]

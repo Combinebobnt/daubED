@@ -295,7 +295,7 @@ what you have changed from the shipped defaults, in four sections:
 
 - **Preferences** - everything on the General, Appearance, Theme and Canvas tabs,
   the View menu's Toolbar Labels, Rulers, Ruler Steps, Aspect-Corrected
-  View and Wrap Tool Options, and the palette's default order. An
+  View, Pixel Aspect and Wrap Tool Options, and the palette's default order. An
   imported theme in use travels inside the file; a built-in one travels as
   its name.
 - **Tool defaults** - every tool's option defaults, the shared selection

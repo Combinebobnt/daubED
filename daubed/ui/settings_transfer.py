@@ -79,6 +79,7 @@ from daubed.addons import user_data_dir
 from daubed.core.favourites import CAPACITY, FavouriteColours, from_hex
 from daubed.core.palette_sort import SORT_MODES
 from daubed.io import atomic
+from daubed.render.viewport import parse_pixel_aspect
 from daubed.ui import command_registry
 from daubed.ui import settings as s
 from daubed.ui.settings import WindowSettings
@@ -469,6 +470,13 @@ PREFERENCES_TABLE: tuple[Setting, ...] = (
     _pref(
         "aspect_corrected_view", (s.KEY_ASPECT_CORRECTED_VIEW,), "bool",
         "Aspect-corrected view",
+    ),
+    _pref(
+        "pixel_aspect", (s.KEY_PIXEL_ASPECT,), "str", "Pixel aspect",
+        validate=lambda value: isinstance(value, str) and parse_pixel_aspect(value) is not None,
+        # The window keeps the shape as a Fraction, and choosing it there
+        # turns the view on; an import sets the two apart, as the file says.
+        apply=lambda window, value: window.set_pixel_aspect_choice(parse_pixel_aspect(value)),
     ),
     _pref(
         "ruler_steps", (s.KEY_RULER_STEPS,), "str", "Ruler steps",

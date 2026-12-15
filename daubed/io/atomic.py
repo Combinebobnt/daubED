@@ -61,6 +61,10 @@ from typing import BinaryIO
 _REPLACE_RETRIES = 5 if os.name == "nt" else 0
 _REPLACE_BACKOFF = 0.05
 
+#: How many refused replaces have been retried in this process, for the
+#: timing bench to report. Counting only: nothing reads it to decide anything.
+replace_retries = 0
+
 
 def _create_temp(target: Path) -> tuple[BinaryIO, Path]:
     """Create a fresh temp file beside `target`, permissions left to the umask."""
@@ -78,6 +82,7 @@ def _create_temp(target: Path) -> tuple[BinaryIO, Path]:
 
 
 def _replace(src: Path, dst: Path) -> None:
+    global replace_retries
     for attempt in range(_REPLACE_RETRIES + 1):
         try:
             os.replace(src, dst)
@@ -85,6 +90,7 @@ def _replace(src: Path, dst: Path) -> None:
         except PermissionError:
             if attempt == _REPLACE_RETRIES:
                 raise
+            replace_retries += 1
             time.sleep(_REPLACE_BACKOFF * 2**attempt)
 
 

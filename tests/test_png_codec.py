@@ -338,3 +338,103 @@ def test_encode_decode_property_random_images(
     )
     decoded = png_codec.decode(png_codec.encode(img))
     assert np.array_equal(decoded.pixels, pixels)
+
+
+# ---- chunks after the image data ----
+
+TEXT_AFTER = ("after_idat", "tEXt", b"Comment\x00after the pixels")
+TIME_AFTER = ("after_idat", "tIME", b"\x07\xea\x0c\x0f\x0c\x00\x00")
+
+
+def _types(data: bytes) -> list[str]:
+    return [c.type for c in png_chunks.read_chunks(data)]
+
+
+def _rgb(seed: int = 0) -> np.ndarray:
+    return np.random.default_rng(seed).integers(0, 256, size=(3, 3, 3), dtype=np.uint8)
+
+
+def _plte_moved_after_idat(*after: png_chunks.Chunk) -> bytes:
+    """An indexed file whose PLTE sits after IDAT, which libpng refuses."""
+    pixels = np.array([[0, 1], [1, 0]], dtype=np.uint8)
+    data = png_fixtures.build_png(2, 2, 8, 3, pixels, palette=bytes(range(6)))
+    chunks = png_chunks.read_chunks(data)
+    plte = next(c for c in chunks if c.type == "PLTE")
+    rest = [c for c in chunks if c.type not in ("PLTE", "IEND")]
+    return png_chunks.write_chunks(
+        rest + [plte, *after, png_chunks.Chunk("IEND", b"", True)]
+    )
+
+
+def test_chunks_after_idat_stay_after_it():
+    data = png_fixtures.build_png(3, 3, 8, 2, _rgb(), extra_chunks=(TEXT_AFTER, TIME_AFTER))
+    decoded = png_codec.decode(data)
+    assert decoded.chunk_order == ["IDAT", "tEXt", "tIME"]
+    assert _types(png_codec.encode(decoded)) == ["IHDR", "IDAT", "tEXt", "tIME", "IEND"]
+
+
+def test_one_chunk_type_before_and_after_idat_keeps_one_each_side():
+    before = ("before_plte", "tEXt", b"Title\x00before")
+    data = png_fixtures.build_png(3, 3, 8, 2, _rgb(), extra_chunks=(before, TEXT_AFTER))
+    decoded = png_codec.decode(data)
+    assert decoded.chunk_order == ["tEXt", "IDAT", "tEXt"]
+    texts = [c for c in png_chunks.read_chunks(png_codec.encode(decoded)) if c.type != "IHDR"]
+    assert [(c.type, c.data) for c in texts[:3]] == [
+        ("tEXt", b"Title\x00before"),
+        ("IDAT", texts[1].data),
+        ("tEXt", TEXT_AFTER[2]),
+    ]
+
+
+def test_split_idat_then_text_writes_text_after_the_single_idat():
+    data = png_fixtures.build_png(
+        3, 3, 8, 2, _rgb(), extra_chunks=(TEXT_AFTER,), split_idat=3
+    )
+    assert _types(data).count("IDAT") == 3
+    decoded = png_codec.decode(data)
+    assert _types(png_codec.encode(decoded)) == ["IHDR", "IDAT", "tEXt", "IEND"]
+
+
+def test_plte_after_idat_alone_is_written_before_it_with_no_marker():
+    decoded = png_codec.decode(_plte_moved_after_idat())
+    assert decoded.chunk_order == ["PLTE"]
+    assert _types(png_codec.encode(decoded)) == ["IHDR", "PLTE", "IDAT", "IEND"]
+
+
+def test_plte_after_idat_goes_ahead_of_the_marker_and_text_stays_after():
+    text = png_chunks.Chunk("tEXt", TEXT_AFTER[2], True)
+    decoded = png_codec.decode(_plte_moved_after_idat(text))
+    assert decoded.chunk_order == ["PLTE", "IDAT", "tEXt"]
+    assert _types(png_codec.encode(decoded)) == ["IHDR", "PLTE", "IDAT", "tEXt", "IEND"]
+
+
+def test_trns_read_after_the_marker_is_recorded_ahead_of_it():
+    order: list[str] = []
+    png_codec.record_chunk_position(order, "tEXt", after_image=True)
+    png_codec.record_chunk_position(order, "tRNS", after_image=True)
+    assert order == ["tRNS", "IDAT", "tEXt"]
+
+
+def test_a_malformed_phys_alone_after_idat_leaves_no_marker():
+    bad_phys = ("after_idat", "pHYs", b"\x00")
+    decoded = png_codec.decode(
+        png_fixtures.build_png(3, 3, 8, 2, _rgb(), extra_chunks=(bad_phys,))
+    )
+    assert any("pHYs chunk dropped" in w for w in decoded.warnings)
+    assert decoded.chunk_order == []
+
+
+def test_two_idat_markers_refuse_to_encode():
+    img = png_codec.PngImage(
+        width=1,
+        height=1,
+        bit_depth=8,
+        color_type=2,
+        pixels=np.zeros((1, 1, 3), dtype=np.uint8),
+        palette=None,
+        trns=None,
+        ancillary=[png_chunks.Chunk("tEXt", b"a\x00b", True)],
+        chunk_order=["IDAT", "tEXt", "IDAT"],
+    )
+    with pytest.raises(png_chunks.PngError, match="more than one IDAT"):
+        png_codec.encode(img)

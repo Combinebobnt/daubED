@@ -25,6 +25,7 @@ from daubed.io.bmp_doc import (
     document_to_bmp,
     losses,
 )
+from tests import past_end_fixtures as pef
 from tests import timing_fixtures as tf
 
 SIZE = Size(4, 3)
@@ -381,3 +382,29 @@ def test_a_one_layer_animation_names_the_timing_a_bmp_drops(tmp_path):
     The delay case comes back without it.
     """
     tf.check_still_timing(losses, tmp_path, names_source_chunks=True)
+
+
+# ----------------------------------------------------------------------
+# An index past the end of a short palette
+# ----------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("armed", [False, True], ids=["indexed", "armed"])
+@pytest.mark.parametrize("bit_depth, n, past", pef.COVERING_CASES)
+def test_an_index_past_a_short_palette_gets_a_table_that_covers_it(bit_depth, n, past, armed):
+    """The writer pads the table with black up to the highest index written,
+    which is what the reader would pad it to, so the file reloads with no
+    short-table warning and the same palette either way.
+
+    Revert: drop the `ljust` from `document_to_bmp`. The warning returns.
+    """
+    pef.check_covering_table(reload, bmp_codec.SHORT_TABLE_WARNING, bit_depth, n, past, armed)
+
+
+def test_a_table_with_no_index_past_its_end_is_written_as_it_was():
+    doc = indexed_doc(n=40)
+    doc.layers[0].pixels[1, 1] = 3
+
+    written = document_to_bmp(doc)
+
+    assert written.palette == make_palette(40).to_rgb_bytes()

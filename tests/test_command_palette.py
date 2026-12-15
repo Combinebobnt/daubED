@@ -15,28 +15,38 @@ from PyQt5.QtWidgets import QApplication
 from daubed import macro_store
 from daubed.core.document import Document, PixelKind
 from daubed.core.favourites import NOTHING_TO_SAVE_REASON, FavouriteColours
+from daubed.core.frames import TOO_FEW_FRAMES_REASON
 from daubed.core.geometry import Size
 from daubed.core.layer import Layer
+from daubed.core.palette import Palette
 from daubed.ops.apply_translation import NEEDS_INDEXED
 from daubed.ops.macro import Macro, MacroStep
+from daubed.ops.macro_commands import FEATHER_SELECTION_INDEXED
+from daubed.tools.pencil import FIXED_SIZE_REASON
 from daubed.ui import command_registry
 from daubed.ui.layers_panel import MERGE_SELECTED_ONE_TIP
 from daubed.ui.main_window import (
+    CLEAR_RECENT_FILES_TIP,
+    FRAME_VIEW_OFF,
     GENERIC_REFUSAL,
     NO_DOCUMENT_REASON,
+    NOT_IN_GROUP,
+    NOTHING_HELD,
+    NOTHING_TO_FLATTEN,
+    ONE_IMAGE_OPEN,
+    PALETTE_NEEDS_INDEXED,
     PANEL_COMMAND_PREFIX,
     SCRIPTS_DISABLED,
+    SELECT_FIRST,
     MainWindow,
 )
 from daubed.ui.settings import WindowSettings
 from daubed.ui.settings_transfer import MemoryBackend
 from tests.qt_teardown import dispose
 
-#: Rows greyed on a plain truecolour image with no selection whose action
-#: names no reason of its own, so Find Command shows the generic text. Pinned
-#: so a new command reaching the fallback shows up here, and giving one a real
-#: reason shrinks this set deliberately.
-GENERIC_REASON_COMMANDS = frozenset({
+#: Rows whose sweep names a reason on the status tip when it greys them, which
+#: until then fell through to the generic text on a plain image.
+REASONED_COMMANDS = frozenset({
     "edit-clear-clipboard-history",
     "edit-commit",
     "edit-copy",
@@ -73,6 +83,7 @@ GENERIC_REASON_COMMANDS = frozenset({
     "layer-move-top",
     "layer-raise",
     "palette-load",
+    "palette-primary",
     "palette-recolour",
     "palette-recolour-many",
     "palette-save",
@@ -81,6 +92,7 @@ GENERIC_REASON_COMMANDS = frozenset({
     "palette-sort-luminance",
     "palette-sort-saturation",
     "palette-sort-view",
+    "palette-to-indexed",
     "palette-to-rgba",
     "tool-size-decrease",
     "tool-size-decrease-large",
@@ -98,10 +110,43 @@ GENERIC_REASON_COMMANDS = frozenset({
     "window-group-rename",
 })
 
+#: The reasoned rows that keep their own reason with nothing open: the
+#: clipboard history and the recent-files list outlive every image.
+REASONED_WITHOUT_DOCUMENT = {
+    "edit-paste-from-history": "The clipboard history is empty.",
+    "edit-clear-clipboard-history": "The clipboard history is empty.",
+    "file-clear-recent": "There are no recent files to clear.",
+}
 
-def _truecolour() -> Document:
-    pixels = np.full((6, 8, 4), 200, dtype=np.uint8)
-    return Document(size=Size(8, 6), kind=PixelKind.RGBA8, layers=[Layer(pixels=pixels)])
+
+def _truecolour(layers: int = 1) -> Document:
+    return Document(
+        size=Size(8, 6),
+        kind=PixelKind.RGBA8,
+        layers=[
+            Layer(pixels=np.full((6, 8, 4), 200, dtype=np.uint8), name=f"Layer {n}")
+            for n in range(layers)
+        ],
+    )
+
+
+def _indexed() -> Document:
+    entries = np.array([[0, 0, 0, 0], [255, 0, 0, 255], [0, 255, 0, 255]], dtype=np.uint8)
+    return Document(
+        size=Size(8, 6),
+        kind=PixelKind.INDEX8,
+        layers=[Layer(pixels=np.arange(48, dtype=np.uint8).reshape(6, 8) % 3)],
+        palette=Palette(entries=entries, trns_length=3),
+    )
+
+
+#: The states the generic-reason sweep visits, by name.
+STATES = {
+    "no document": None,
+    "truecolour, one layer": _truecolour,
+    "truecolour, three layers": lambda: _truecolour(3),
+    "indexed, one layer": _indexed,
+}
 
 
 def _build(qapp, settings=None):
@@ -115,8 +160,8 @@ def _build(qapp, settings=None):
 @pytest.fixture(autouse=True)
 def _clean_system_clipboard(qapp):
     """Paste's row reads the system clipboard, which outlives a test: an
-    image an earlier one left there would enable it and move it out of the
-    pinned generic-reason set, depending on run order."""
+    image an earlier one left there would enable it and change its reason,
+    depending on run order."""
     qapp.clipboard().clear()
     yield
     qapp.clipboard().clear()
@@ -314,7 +359,7 @@ def test_a_descriptive_tooltip_is_not_taken_for_a_reason(window):
     window._adopt_document(_truecolour(), None)
     entry = _entries(window)["palette-recolour-many"]
     assert not entry.enabled
-    assert entry.reason in (GENERIC_REFUSAL, window._actions["palette-recolour-many"].statusTip())
+    assert entry.reason == PALETTE_NEEDS_INDEXED
     assert "Shift-click" not in entry.reason
 
 
@@ -357,12 +402,173 @@ def test_an_operation_refusing_the_image_shows_its_own_reason(window):
     assert entry.reason == NEEDS_INDEXED
 
 
-def test_the_rows_falling_back_to_the_generic_reason_are_the_pinned_ones(window):
-    window._adopt_document(_truecolour(), None)
-    generic = {
+def _enter(window, state: str) -> None:
+    build = STATES[state]
+    if build is not None:
+        window._adopt_document(build(), None)
+
+
+@pytest.mark.parametrize("state", list(STATES))
+def test_no_greyed_row_falls_back_to_the_generic_reason(window, state):
+    _enter(window, state)
+    generic = sorted(
         entry.id for entry in window.palette_entries() if entry.reason == GENERIC_REFUSAL
-    }
-    assert generic == GENERIC_REASON_COMMANDS
+    )
+    assert generic == []
+
+
+def test_with_nothing_open_a_reasoned_row_says_to_open_an_image(window):
+    """A reason is only true of an open image; three rows outlive images."""
+    entries = _entries(window)
+    for command_id in sorted(REASONED_COMMANDS):
+        entry = entries[command_id]
+        assert not entry.enabled, command_id
+        expected = REASONED_WITHOUT_DOCUMENT.get(command_id, NO_DOCUMENT_REASON)
+        assert entry.reason == expected, command_id
+
+
+@pytest.mark.parametrize(
+    ("state", "command_id", "reason"),
+    [
+        ("truecolour, one layer", "edit-undo", "Nothing to undo."),
+        ("truecolour, one layer", "edit-redo", "Nothing to redo."),
+        ("truecolour, one layer", "edit-copy", SELECT_FIRST),
+        ("truecolour, one layer", "edit-cut", SELECT_FIRST),
+        ("truecolour, one layer", "image-crop", SELECT_FIRST),
+        ("truecolour, one layer", "edit-feather-selection", SELECT_FIRST),
+        ("indexed, one layer", "edit-feather-selection", FEATHER_SELECTION_INDEXED),
+        ("truecolour, one layer", "edit-deselect", NOTHING_HELD),
+        ("truecolour, one layer", "edit-paste", "The clipboard holds no image."),
+        ("truecolour, one layer", "edit-paste-selection",
+         "The clipboard holds no selection shape."),
+        ("truecolour, one layer", "edit-paste-from-history", "The clipboard history is empty."),
+        ("truecolour, one layer", "edit-place-text", "Type some text with the Text tool first."),
+        ("truecolour, one layer", "file-clear-recent", "There are no recent files to clear."),
+        ("truecolour, one layer", "file-next-document", ONE_IMAGE_OPEN),
+        ("truecolour, one layer", "file-close-selected",
+         "Select more than one image in the open-images strip first."),
+        ("truecolour, one layer", "window-group-new",
+         "Save the image first: a group lists saved files."),
+        ("truecolour, one layer", "window-group-remove-image", "No selected image is in a group."),
+        ("truecolour, one layer", "window-group-rename", NOT_IN_GROUP),
+        ("truecolour, one layer", "frame-next", FRAME_VIEW_OFF),
+        ("truecolour, one layer", "view-onion-skin", FRAME_VIEW_OFF),
+        ("truecolour, one layer", "layer-raise", "This image has only one layer."),
+        # The bottom layer is the active one on a fresh image.
+        ("truecolour, three layers", "layer-lower", "Already at the bottom."),
+        ("truecolour, three layers", "layer-move-bottom", "Already at the bottom."),
+        ("truecolour, one layer", "layer-merge",
+         "The bottom layer has nothing beneath it to merge into."),
+        ("truecolour, one layer", "layer-delete", "An image needs at least one layer."),
+        ("truecolour, one layer", "image-flatten", NOTHING_TO_FLATTEN),
+        ("truecolour, one layer", "image-offsets-copy", "This image has no sprite offsets."),
+        ("truecolour, one layer", "image-offsets-apply",
+         "Copy sprite offsets from an image first."),
+        ("truecolour, one layer", "palette-load", PALETTE_NEEDS_INDEXED),
+        ("truecolour, one layer", "palette-to-rgba", "No selected image is indexed."),
+        ("truecolour, one layer", "palette-save-as-indexed",
+         "This image was never indexed, so there is no palette to save into."),
+        ("indexed, one layer", "palette-save-as-indexed", "The image is already indexed."),
+        ("indexed, one layer", "palette-to-indexed", "Every selected image is already indexed."),
+        ("indexed, one layer", "palette-primary",
+         "An indexed image paints with the selected palette entry."),
+        ("truecolour, one layer", "view-light-preview",
+         "A truecolour image has no palette indices to preview."),
+        ("indexed, one layer", "view-palette-cycle",
+         "Needs a 256-colour palette; this image's has 3."),
+    ],
+)
+def test_a_greyed_row_names_its_own_reason(window, state, command_id, reason):
+    _enter(window, state)
+    entry = _entries(window)[command_id]
+    assert not entry.enabled
+    assert entry.reason == reason
+
+
+def test_a_raise_refused_by_group_depth_says_so_rather_than_at_the_top(window):
+    """The full-depth chain's last group, beside a group "Next" above it:
+    raising it would step it into Next, one level too deep."""
+    from daubed.core.layer import next_uid
+    from daubed.core.layer_tree import MAX_GROUP_DEPTH, LayerGroup
+    from daubed.ui.layers_panel import GROUP_DEPTH_TIP
+
+    chain = [LayerGroup(next_uid(), "Root", None)]
+    for i in range(1, MAX_GROUP_DEPTH):
+        chain.append(LayerGroup(next_uid(), str(i), chain[-1].uid))
+    next_group = LayerGroup(next_uid(), "Next", chain[-2].uid)
+
+    def layer(parent):
+        return Layer(np.zeros((4, 4, 4), np.uint8), group_uid=parent)
+
+    doc = Document(
+        Size(4, 4), PixelKind.RGBA8, [layer(chain[-1].uid), layer(next_group.uid)],
+        layer_groups=(*chain, next_group), active_group=chain[-1].uid,
+    )
+    window._adopt_document(doc, None)
+    entry = _entries(window)["layer-raise"]
+    assert not entry.enabled
+    assert entry.reason == GROUP_DEPTH_TIP
+
+
+def test_the_palette_reason_names_where_the_conversion_lives(window):
+    assert f"({window.command_menu_path('palette-to-indexed')} > Convert to Indexed)" in (
+        PALETTE_NEEDS_INDEXED
+    )
+
+
+def test_frame_steps_with_frame_view_on_need_two_frames(window):
+    window._adopt_document(_truecolour(), None)
+    window._set_frame_view(True)
+    assert _entries(window)["frame-next"].reason == TOO_FEW_FRAMES_REASON
+    assert _entries(window)["view-onion-skin"].enabled
+
+
+def test_the_size_commands_name_the_default_tools_reason(window):
+    """The Pencil's Size is greyed by `option_state`, whose reason is shown."""
+    window._adopt_document(_truecolour(), None)
+    assert window.canvas.tool.name == "pencil"
+    for command_id in ("tool-size-increase", "tool-size-decrease-large"):
+        entry = _entries(window)[command_id]
+        assert not entry.enabled
+        assert entry.reason == FIXED_SIZE_REASON
+
+
+def test_a_size_command_names_a_tool_without_a_size(window):
+    window._adopt_document(_truecolour(), None)
+    window.select_tool("fill")
+    entry = _entries(window)["tool-size-increase"]
+    assert not entry.enabled
+    assert entry.reason == "The Fill tool has no size."
+
+
+def _assert_plain_again(window, command_id: str) -> None:
+    action = window._actions[command_id]
+    assert action.isEnabled(), command_id
+    assert action.statusTip() == window._command_tips[command_id]
+    assert window.command_refusal(command_id) == ""
+
+
+def test_a_reason_does_not_outlive_its_state(window):
+    window._adopt_document(_truecolour(), None)
+    entries = _entries(window)
+    for command_id in ("edit-copy", "edit-undo", "file-next-document", "palette-load"):
+        assert entries[command_id].reason not in ("", GENERIC_REFUSAL), command_id
+
+    window._actions["edit-select-all"].trigger()
+    _assert_plain_again(window, "edit-copy")
+    window._actions["image-flip-h"].trigger()
+    _assert_plain_again(window, "edit-undo")
+    window._adopt_document(_indexed(), None, append=True)
+    _assert_plain_again(window, "file-next-document")
+    _assert_plain_again(window, "palette-load")
+
+
+def test_clear_recent_keeps_its_description_when_its_first_sweep_greys_it(window):
+    """Greyed while the window builds, before any capture: the reason must
+    not become the description Find Command shows under the row."""
+    entry = _entries(window)["file-clear-recent"]
+    assert entry.reason == "There are no recent files to clear."
+    assert entry.tip == CLEAR_RECENT_FILES_TIP
 
 
 def test_a_state_settled_only_as_a_menu_shows_is_current_without_opening_it(window):

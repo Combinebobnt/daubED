@@ -38,7 +38,15 @@ import numpy as np
 from daubed.core.resolution import Resolution
 from daubed.io.ext_chunks import PHYS_CHUNK_TYPE, parse_grab, parse_phys
 from daubed.io.png_chunks import Chunk, PngError, UnsupportedPngError, read_chunks, write_chunks
-from daubed.io.png_codec import CHANNELS_BY_COLOR_TYPE, decode_pixels, encode_pixels
+from daubed.io.png_codec import (
+    CHANNELS_BY_COLOR_TYPE,
+    IDAT_MARKER,
+    decode_pixels,
+    drop_trailing_idat_marker,
+    encode_pixels,
+    idat_index,
+    record_chunk_position,
+)
 
 ACTL_CHUNK_TYPE = "acTL"
 FCTL_CHUNK_TYPE = "fcTL"
@@ -269,6 +277,9 @@ def decode_frames(data: bytes) -> ApngImage:
 
     frame_specs: list[dict] = []
     current: dict | None = None
+    # Image data means IDAT or fdAT, not fcTL: frame 0's fcTL always precedes
+    # IDAT, and a chunk between the two is still ahead of the image data.
+    seen_image_data = False
 
     for chunk in chunks[1:]:
         if chunk.type == "IEND":
@@ -277,6 +288,7 @@ def decode_frames(data: bytes) -> ApngImage:
             if current is None:
                 raise PngError("IDAT with no preceding fcTL in an animated PNG")
             current["parts"].append(chunk.data)
+            seen_image_data = True
             continue
         if chunk.type == FDAT_CHUNK_TYPE:
             if current is None:
@@ -284,6 +296,7 @@ def decode_frames(data: bytes) -> ApngImage:
             if len(chunk.data) < 4:
                 raise PngError("fdAT chunk shorter than its sequence number field")
             current["parts"].append(chunk.data[4:])
+            seen_image_data = True
             if first_fdat_payload is None:
                 first_fdat_payload = chunk.data
             seen_types.add(FDAT_CHUNK_TYPE)
@@ -336,7 +349,7 @@ def decode_frames(data: bytes) -> ApngImage:
             trns = chunk.data
         else:
             ancillary.append(chunk)
-        chunk_order.append(chunk.type)
+        record_chunk_position(chunk_order, chunk.type, after_image=seen_image_data)
 
     if current is not None:
         frame_specs.append(current)
@@ -360,16 +373,22 @@ def decode_frames(data: bytes) -> ApngImage:
     # docstring: disposal and delta rectangles are re-derived, never
     # preserved). This is only ever consulted for its chunk *names*, by
     # `core.document.INVALIDATED_BY`'s "flattened to a still" drop when the
-    # document is later saved to plain PNG.
-    if ACTL_CHUNK_TYPE in seen_types:
-        ancillary.append(Chunk(ACTL_CHUNK_TYPE, actl_payload))
-        chunk_order.append(ACTL_CHUNK_TYPE)
-    if FCTL_CHUNK_TYPE in seen_types:
-        ancillary.append(Chunk(FCTL_CHUNK_TYPE, first_fctl_payload or b""))
-        chunk_order.append(FCTL_CHUNK_TYPE)
-    if FDAT_CHUNK_TYPE in seen_types:
-        ancillary.append(Chunk(FDAT_CHUNK_TYPE, first_fdat_payload or b""))
-        chunk_order.append(FDAT_CHUNK_TYPE)
+    # document is later saved to plain PNG. They go ahead of any IDAT marker,
+    # in both lists at once: encode pairs entries with payloads by walking the
+    # two in step, so moving only one would hand a later entry the wrong payload.
+    representatives = [
+        (ACTL_CHUNK_TYPE, actl_payload),
+        (FCTL_CHUNK_TYPE, first_fctl_payload or b""),
+        (FDAT_CHUNK_TYPE, first_fdat_payload or b""),
+    ]
+    order_at = idat_index(chunk_order)
+    payload_at = sum(1 for t in chunk_order[:order_at] if t not in ("PLTE", "tRNS"))
+    for name, payload in representatives:
+        if name in seen_types:
+            chunk_order.insert(order_at, name)
+            ancillary.insert(payload_at, Chunk(name, payload))
+            order_at += 1
+            payload_at += 1
 
     for desc in frame_specs:
         raw = b"".join(desc.pop("parts"))
@@ -397,6 +416,7 @@ def decode_frames(data: bytes) -> ApngImage:
                 warnings.append(f"{PHYS_CHUNK_TYPE} chunk dropped: {exc}")
                 ancillary.remove(chunk)
                 chunk_order.remove(PHYS_CHUNK_TYPE)
+                drop_trailing_idat_marker(chunk_order)
             break
 
     return ApngImage(
@@ -442,22 +462,28 @@ def encode_frames(img: ApngImage) -> bytes:
     )
     out_chunks = [Chunk("IHDR", ihdr_data)]
 
+    if img.chunk_order.count(IDAT_MARKER) > 1:
+        raise PngError("chunk order holds more than one IDAT position")
+    split = idat_index(img.chunk_order)
     anc_iter = iter(img.ancillary)
-    for chunk_type in img.chunk_order:
-        if chunk_type == "PLTE":
-            out_chunks.append(Chunk("PLTE", img.palette))
-        elif chunk_type == "tRNS":
-            out_chunks.append(Chunk("tRNS", img.trns))
-        else:
-            chunk = next(anc_iter)
-            if chunk_type in ANIMATION_CHUNK_TYPES:
-                # A leftover marker from a previous decode (see decode_frames):
-                # acTL/fcTL/fdAT are always regenerated fresh below, never
-                # re-emitted verbatim, so one reaching here is discarded
-                # rather than written a second time.
-                continue
-            out_chunks.append(chunk)
 
+    def emit(chunk_types: list[str]) -> None:
+        for chunk_type in chunk_types:
+            if chunk_type == "PLTE":
+                out_chunks.append(Chunk("PLTE", img.palette))
+            elif chunk_type == "tRNS":
+                out_chunks.append(Chunk("tRNS", img.trns))
+            else:
+                chunk = next(anc_iter)
+                if chunk_type in ANIMATION_CHUNK_TYPES:
+                    # A leftover marker from a previous decode (see decode_frames):
+                    # acTL/fcTL/fdAT are always regenerated fresh below, never
+                    # re-emitted verbatim, so one reaching here is discarded
+                    # rather than written a second time.
+                    continue
+                out_chunks.append(chunk)
+
+    emit(img.chunk_order[:split])
     out_chunks.append(
         Chunk(ACTL_CHUNK_TYPE, struct.pack(">II", len(img.frames), img.num_plays))
     )
@@ -502,5 +528,8 @@ def encode_frames(img: ApngImage) -> bytes:
             )
             sequence += 1
 
+    # Chunks read after the image data follow the last frame: frames are
+    # regenerated, so one that sat between two frames cannot keep that place.
+    emit(img.chunk_order[split + 1 :])
     out_chunks.append(Chunk("IEND", b""))
     return write_chunks(out_chunks)

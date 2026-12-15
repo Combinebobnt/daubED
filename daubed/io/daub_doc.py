@@ -32,7 +32,9 @@ export a PNG, and out comes a file with synthesised chunk order and no
 ancillary chunks at all. Nothing on screen shows it. That is why the primary
 test of this module is a corpus round-trip *through* the format rather than a
 fixture, and why ancillary payloads get real container members instead of being
-squeezed into JSON.
+squeezed into JSON. The order may hold an `"IDAT"` entry marking where the
+image data sat, when chunks followed it; an older reader skips the entry and
+writes those chunks ahead of the image data instead.
 
 Indexed `bKGD` and `hIST` refer to the original palette, not the editable one.
 Keep that palette and its recorded reorder with the source so PNG export can

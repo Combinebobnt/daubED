@@ -1302,6 +1302,34 @@ def test_ruler_steps_degrade_on_read_and_refuse_on_write(settings):
         settings.ruler_steps = "hexadecimal"
 
 
+def test_the_pixel_aspect_is_stored_as_a_diff_and_degrades_on_read(settings):
+    from fractions import Fraction
+
+    from daubed.render.viewport import PIXEL_ASPECT_TALL
+    from daubed.ui.settings import DEFAULT_PIXEL_ASPECT, KEY_PIXEL_ASPECT
+
+    assert DEFAULT_PIXEL_ASPECT == "6/5"
+    assert settings.pixel_aspect == "6/5"
+    assert settings.pixel_aspect_fraction == PIXEL_ASPECT_TALL
+    settings.pixel_aspect = "3/5"
+    assert settings.backend.value(KEY_PIXEL_ASPECT) == "3/5"
+    assert settings.pixel_aspect_fraction == Fraction(3, 5)
+    # Back at the default, the key goes, so a later default reaches this user.
+    settings.pixel_aspect = "6/5"
+    assert not settings.backend.contains(KEY_PIXEL_ASPECT)
+    assert settings.pixel_aspect == "6/5"
+    # Hand-edited text that parses reads back canonical, as the setter writes it.
+    settings.backend.setValue(KEY_PIXEL_ASPECT, "10/6")
+    assert settings.pixel_aspect == "5/3"
+    for stored in ("9/2", "1", "junk", "6/0", 17):
+        settings.backend.setValue(KEY_PIXEL_ASPECT, stored)
+        assert settings.pixel_aspect == DEFAULT_PIXEL_ASPECT, stored
+        assert settings.pixel_aspect_fraction == PIXEL_ASPECT_TALL
+    for refused in ("9/2", "1", "junk", "6/0"):
+        with pytest.raises(ValueError, match="pixel aspect"):
+            settings.pixel_aspect = refused
+
+
 def test_an_unreadable_colour_readout_mode_degrades_to_the_default(settings):
     """A hand-edited or corrupted ini must not stop the window building: the
     mode is read while the status bar is under construction."""

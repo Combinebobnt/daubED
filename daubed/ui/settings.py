@@ -28,6 +28,7 @@ import hashlib
 import json
 from dataclasses import dataclass
 from enum import Enum
+from fractions import Fraction
 from pathlib import Path
 
 from PyQt5.QtCore import QByteArray, QSettings
@@ -39,6 +40,7 @@ from daubed.io import formats
 from daubed.io.doom_codec import DEFAULT_TRANSPARENT_INDEX
 from daubed.ops.levels import GAMMA_NUMBERINGS
 from daubed.render.ruler_ticks import RULER_STEP_MODES
+from daubed.render.viewport import PIXEL_ASPECT_TALL, parse_pixel_aspect
 
 #: Passed to `saveState`/`restoreState`. Qt embeds it in the blob and refuses
 #: to restore a blob carrying a different one, wholesale rather than partially.
@@ -321,10 +323,16 @@ KEY_SHOW_TOOL_ICON_CURSOR = "view/show_tool_icon_cursor"
 #: for one zoom, while rulers are a layout choice, like showing the toolbar.
 KEY_SHOW_RULERS = "view/show_rulers"
 
-#: Whether the canvas draws every pixel 1.2 times taller than wide, as a
-#: 320x200 game shows it on a 4:3 screen. Off by default; persisted like the
+#: Whether the canvas draws every pixel at the shape `KEY_PIXEL_ASPECT`
+#: names, as an old game's screen shows it. Off by default; persisted like the
 #: rulers, since someone drawing for such a game wants it every day.
 KEY_ASPECT_CORRECTED_VIEW = "view/aspect_corrected"
+
+#: The pixel shape the aspect-corrected view draws, height over width as
+#: `str(Fraction)` (`"6/5"`, `"3/5"`). Kept while the view is off, so turning
+#: it back on shows the same shape. A value `parse_pixel_aspect` refuses reads
+#: as the default.
+KEY_PIXEL_ASPECT = "view/pixel_aspect"
 
 #: Which numbers the rulers count in, one of `RULER_STEP_MODES` (Decimal's
 #: 1, 2, 5, 10 by default). An unknown stored value degrades to the default.
@@ -673,6 +681,7 @@ DEFAULT_SHOW_BRUSH_OUTLINE = True
 DEFAULT_SHOW_TOOL_ICON_CURSOR = True
 DEFAULT_SHOW_RULERS = False
 DEFAULT_ASPECT_CORRECTED_VIEW = False
+DEFAULT_PIXEL_ASPECT = str(PIXEL_ASPECT_TALL)
 DEFAULT_RULER_STEPS = "decimal"
 DEFAULT_SHOW_TILE_COPIES = True
 DEFAULT_TILE_NO_OVERPAINT = False
@@ -1324,13 +1333,41 @@ class WindowSettings:
 
     @property
     def aspect_corrected_view(self) -> bool:
-        """Whether the canvas draws pixels 1.2 times taller than wide.
+        """Whether the canvas draws pixels at `pixel_aspect`'s shape.
         Through `_bool` for `show_brush_outline`'s reason."""
         return self._bool(KEY_ASPECT_CORRECTED_VIEW, DEFAULT_ASPECT_CORRECTED_VIEW)
 
     @aspect_corrected_view.setter
     def aspect_corrected_view(self, enabled: bool) -> None:
         self._settings.setValue(KEY_ASPECT_CORRECTED_VIEW, bool(enabled))
+
+    @property
+    def pixel_aspect(self) -> str:
+        """The aspect-corrected view's pixel shape, height over width as
+        `str(Fraction)`. Anything `parse_pixel_aspect` refuses reads as the
+        default, so a hand-edited `"6/0"` cannot stop the window opening."""
+        value = self._settings.value(KEY_PIXEL_ASPECT, DEFAULT_PIXEL_ASPECT)
+        parsed = parse_pixel_aspect(value) if isinstance(value, str) else None
+        # Canonical text, so an exported "12/10" imports again as what it stores.
+        return DEFAULT_PIXEL_ASPECT if parsed is None else str(parsed)
+
+    @pixel_aspect.setter
+    def pixel_aspect(self, value: str) -> None:
+        parsed = parse_pixel_aspect(value) if isinstance(value, str) else None
+        if parsed is None:
+            raise ValueError(f"not a pixel aspect the view can show: {value!r}")
+        text = str(parsed)
+        if text == DEFAULT_PIXEL_ASPECT:
+            self._settings.remove(KEY_PIXEL_ASPECT)
+        else:
+            self._settings.setValue(KEY_PIXEL_ASPECT, text)
+
+    @property
+    def pixel_aspect_fraction(self) -> Fraction:
+        """`pixel_aspect`, parsed."""
+        parsed = parse_pixel_aspect(self.pixel_aspect)
+        assert parsed is not None  # The getter only returns values that parse.
+        return parsed
 
     @property
     def ruler_steps(self) -> str:

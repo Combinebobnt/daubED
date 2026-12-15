@@ -107,6 +107,17 @@ jobs:
           xvfb-run -a env QT_QPA_PLATFORM=xcb dist/daubED/daubED --smoke
           "dist/daubED-${VERSION}-x86_64.AppImage" --appimage-extract-and-run --self-check
 
+      # A tester runs the bench from the bundle with no Python install, so a
+      # bundle whose --bench fails would cost a round trip. Run from a fresh
+      # directory with no --out, which also proves the default report path.
+      - name: Run the frozen timing bench, quick
+        if: runner.os == 'Linux'
+        timeout-minutes: 5
+        run: |
+          cd "$RUNNER_TEMP"
+          xvfb-run -a env QT_QPA_PLATFORM=xcb "$GITHUB_WORKSPACE/dist/daubED/daubED" --bench --quick
+          test -s daubED-bench.txt
+
       - name: Collect the release files and check the final archives
         if: runner.os == 'Linux'
         run: bash packaging/collect_release.sh "$LABEL"
@@ -143,6 +154,17 @@ jobs:
         env:
           QT_QPA_PLATFORM: windows
         run: dist/daubED/daubED.exe --smoke
+
+      # As the Linux step: the bench the VM tester runs, on the real plugin.
+      - name: Run the frozen timing bench, quick (Windows)
+        if: runner.os == 'Windows'
+        timeout-minutes: 5
+        env:
+          QT_QPA_PLATFORM: windows
+        run: |
+          cd "$RUNNER_TEMP"
+          "$GITHUB_WORKSPACE/dist/daubED/daubED.exe" --bench --quick
+          test -s daubED-bench.txt
 
       - name: Collect the release files and check the final archive
         if: runner.os == 'Windows'

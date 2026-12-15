@@ -444,6 +444,9 @@ def _expect(spec: Spec) -> tuple[tuple[str, object], ...]:
         "ancillary_order": list(spec.order),
         "normalized": fallback,
     }
+    if spec.after_idat:
+        # The harness reports this key only when there is something after IDAT.
+        facts["post_idat_order"] = [t for t, _ in spec.after_idat]
     return tuple(sorted(facts.items()))
 
 
@@ -497,6 +500,8 @@ def _structural_tags(spec: Spec) -> list[str]:
             tags.append(f"chunk-{t}")
     if "iCCP" in spec.order:
         tags.append("iccp")
+    if spec.after_idat:
+        tags.append("after-idat")
     if spec.color_type == 3:
         if spec.pixels.size and int(spec.pixels.max()) >= len(spec.palette):
             tags.append("index-past-plte")
@@ -801,7 +806,7 @@ def _indexed_family(rng: _Rng, name: str, *, palette_len=256, depth=8, trns_shap
         grab = "yes"
     if grab in ("yes", "negative"):
         spec_grab = _grab_offsets(rng, w, h, grab == "negative" or rng.chance(0.05))
-        where = rng.pick(("first", "first", "first", "first", "after-trns", "last"))
+        where = rng.pick(("first", "first", "first", "first", "after-trns", "between", "last"))
         order = _place_grab(order, where)
     return Spec(
         name=name, color_type=3, bit_depth=depth, pixels=pixels, palette=rgb, trns=trns,
@@ -918,17 +923,7 @@ class HeldOut:
             if depth != 16 and not interlace:
                 return False
             allowed = set(_COLOUR_CHUNKS) | {"PLTE", "tRNS"}
-            return any(t not in allowed for t in before)
-        if self.shape == "chunks-after-idat":
-            return bool(after)
-        if self.shape == "chunk-between-plte-and-trns":
-            if "PLTE" not in before or "tRNS" not in before:
-                return False
-            return before.index("tRNS") - before.index("PLTE") > 1
-        if self.shape == "index-past-plte":
-            # A pixel fact, which needs a decoder to read back; the tag comes
-            # from the pixels the file was written from.
-            return file.has("index-past-plte")
+            return any(t not in allowed for t in before) or bool(after)
         raise KeyError(self.shape)
 
 
@@ -941,24 +936,8 @@ HELD_OUT = (
     HeldOut(
         "fallback-with-other-chunks",
         "a 16-bit or interlaced file decodes through Pillow, which keeps only the "
-        "colour chunks, PLTE and tRNS; any other chunk is a documented loss",
-    ),
-    HeldOut(
-        "chunks-after-idat",
-        "an ancillary chunk after the image data is written back ahead of it, so "
-        "the set of chunks before IDAT grows on every round trip",
-    ),
-    HeldOut(
-        "chunk-between-plte-and-trns",
-        "a chunk between PLTE and tRNS survives the codec but the document model "
-        "writes tRNS straight after PLTE, so the chunk order changes",
-    ),
-    HeldOut(
-        "index-past-plte",
-        "a pixel index past the end of a short PLTE makes the BMP and TGA legs "
-        "grow the palette, the GIF encoder fail past its colour table, the lump "
-        "leg find no alpha for it, and the conversion land it on the transparent "
-        "entry; how each should treat it is not settled",
+        "colour chunks, PLTE and tRNS; any other chunk, before or after the image "
+        "data, is a documented loss",
     ),
 )
 
@@ -984,16 +963,6 @@ def _held_out_specs() -> list[tuple[Spec, _Rng]]:
     s = make("held/adam7-with-grab.png", fn=_truecolour_family, grab="yes", rich=False)
     s.order = [t for t in s.order if t == "grAb"]
     s.interlace = True
-    s = make("held/text-after-idat.png", fn=_truecolour_family, rich=False)
-    s.after_idat = [("tEXt", _text("Comment", "after the image data")), ("tIME", _time())]
-    s = make("held/grab-between-plte-and-trns.png", grab="yes")
-    s.order = _place_grab(s.order, "between")
-    for i, (n, past, shape) in enumerate((
-        (40, 40, "none"), (40, 45, "none"), (40, 40, "short"), (100, 180, "full"),
-        (15, 15, "none"),
-    )):
-        make(f"held/index-past-plte-{i}.png", palette_len=n, past_plte=past, trns_shape=shape,
-             transparent_at=n - 1 if shape != "none" else None, depth=4 if n <= 16 else 8)
     return out
 
 
@@ -1384,6 +1353,50 @@ def _special_specs() -> list[tuple[Spec, _Rng]]:
             spec = _bare(spec, keep_colour=j == 1)
             spec.interlace = True
             keep(spec, rng)
+
+    # Chunks after the image data, which the spec allows for text, time and
+    # private chunks. Appended last so no earlier file changes position.
+    after_text = ("tEXt", _text("Comment", "after the image data"))
+    for i in range(5):
+        name = f"gen/after-idat-{i}.png"
+        rng = _Rng(name)
+        if i == 1:
+            spec = _indexed_family(rng, name, grab="yes", rich=False)
+        else:
+            spec = _truecolour_family(rng, name, rich=False)
+        if i == 0:
+            spec.after_idat = [after_text, ("tIME", _time())]
+        elif i == 2:
+            spec.payloads["tEXt"] = _text("Title", "before the image data")
+            spec.order = [*spec.order, "tEXt"]
+            spec.after_idat = [after_text]
+        elif i == 3:
+            spec.split = "many"
+            spec.after_idat = [("zTXt", _ztxt("Comment", "compressed, after the data " * 4))]
+        elif i == 4:
+            spec.after_idat = [(PRIVATE_CHUNK, b"private, after the data")]
+        else:
+            spec.after_idat = [after_text]
+        keep(spec, rng)
+
+    # An index at or past a short PLTE's end: (length, index, tRNS shape, transparent
+    # index, depth). 180 over 100 entries passes the 128 table GIF would pad them to.
+    for i, (n, past, shape, at, depth) in enumerate((
+        (40, 40, "none", None, 8), (40, 45, "none", None, 8), (40, 40, "short", 20, 8),
+        (100, 180, "full", 50, 8), (15, 15, "none", None, 4), (60, 70, "short", 10, 8),
+        (60, 60, "full", 0, 8), (200, 230, "full", 199, 8), (32, 33, "len1", None, 8),
+        (128, 128, "none", None, 8), (50, 52, "full", 49, 8),
+    )):
+        name = f"gen/index-past-plte-{i:02d}.png"
+        rng = _Rng(name)
+        keep(_indexed_family(rng, name, palette_len=n, past_plte=past, trns_shape=shape,
+                             transparent_at=at, depth=depth), rng)
+    # Opaque and flat-sized, so the flat leg writes the index verbatim.
+    for i, (n, past) in enumerate(((100, 180), (40, 40))):
+        name = f"lumps/index-past-plte-flat-{i}"
+        rng = _Rng(name)
+        keep(_indexed_family(rng, name, palette_len=n, past_plte=past, trns_shape="none",
+                             size=(64, 64), grab="no", extra_tags=("flat",)), rng)
     return out
 
 

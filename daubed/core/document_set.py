@@ -52,8 +52,8 @@ class OpenDocument:
     zoom_index: int | None = None
     #: Scrollbar values, saved on switch-away.
     scroll: tuple[int, int] | None = None
-    #: The pixel aspect `scroll` was taken under: the vertical value is in
-    #: device pixels of that aspect, so a view toggled since needs it rescaled.
+    #: The pixel aspect `scroll` was taken under: both values are in device
+    #: pixels of that aspect, so a view changed since needs them rescaled.
     scroll_aspect: Fraction | None = None
     #: Where this image's mirror lines sit: centred for every newly opened
     #: image, in memory only. Written on every move rather than saved on

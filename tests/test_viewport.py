@@ -12,15 +12,21 @@ from daubed.render.viewport import (
     ANTS_WINDOW_MARGIN,
     ANTS_WINDOW_TILE,
     FRACTIONAL_STEPS,
+    MAX_PIXEL_ASPECT,
+    MIN_PIXEL_ASPECT,
+    PIXEL_ASPECT_PRESETS,
     PIXEL_ASPECT_SQUARE,
     PIXEL_ASPECT_TALL,
     ZOOM_STEPS,
     ZoomLadder,
+    axis_factors,
     cell_window,
+    describe_pixel_aspect,
     displayed_size,
     largest_fitting,
     nearest_index,
     overscroll_margin,
+    parse_pixel_aspect,
     parse_zoom_text,
     row_prescale,
     tile_origins,
@@ -359,6 +365,75 @@ def test_the_vertical_overscroll_margin_follows_the_aspect():
 def test_overscroll_margin_rejects_a_non_positive_aspect():
     with pytest.raises(ValueError, match="positive"):
         overscroll_margin(Size(400, 300), 1.0, Fraction(0))
+
+
+def test_the_zoom_names_the_short_side_of_the_pixel():
+    assert axis_factors(PIXEL_ASPECT_TALL) == (1, Fraction(6, 5))
+    assert axis_factors(Fraction(3, 5)) == (Fraction(5, 3), 1)
+    assert axis_factors(PIXEL_ASPECT_SQUARE) == (1, 1)
+    for preset in PIXEL_ASPECT_PRESETS:
+        assert min(axis_factors(preset.aspect)) == 1
+    with pytest.raises(ValueError, match="positive"):
+        axis_factors(Fraction(-1, 2))
+
+
+def test_the_displayed_size_stretches_the_width_of_a_wide_pixel():
+    assert displayed_size(Size(160, 200), Fraction(3, 5)) == Size(267, 200)
+
+
+def test_a_wide_view_fits_on_the_displayed_size():
+    """320x100 at 3/5 is 534 wide at 100%: 2.5x is 1335, 3x would be 1602.
+    Square, 4x is 1280. The viewport is 1590 rather than 1600 because at 1600
+    the exact width at 3x is 1600 and the rounded-up 534 makes it 1602, one
+    step lost at an exact boundary; the test stays off it."""
+    viewport = Size(1590, 1100)
+    square = largest_fitting(displayed_size(Size(320, 100)), viewport)
+    wide = largest_fitting(displayed_size(Size(320, 100), Fraction(3, 5)), viewport)
+    assert ZOOM_STEPS[square] == 4.0
+    assert ZOOM_STEPS[wide] == 2.5
+
+
+def test_the_horizontal_overscroll_margin_follows_a_wide_aspect():
+    assert overscroll_margin(Size(490, 490), 4.0, Fraction(3, 5)) == (74, 123)
+    assert overscroll_margin(Size(490, 490), 4.0) == (123, 123)
+
+
+def test_the_presets_are_each_modes_pixel_on_a_4_by_3_screen():
+    for preset in PIXEL_ASPECT_PRESETS:
+        columns, rows = (int(n) for n in preset.mode.split(" ")[0].split("x"))
+        assert preset.aspect == Fraction(3, rows) / Fraction(4, columns)
+    assert PIXEL_ASPECT_PRESETS[0].aspect == PIXEL_ASPECT_TALL
+
+
+@pytest.mark.parametrize(
+    "aspect, expected",
+    [
+        (PIXEL_ASPECT_TALL, "1.2 tall"),
+        (Fraction(6, 7), "1.17 wide"),
+        (Fraction(3, 5), "1.67 wide"),
+        (Fraction(4, 15), "3.75 wide"),
+        (Fraction(2), "2 tall"),
+        (PIXEL_ASPECT_SQUARE, ""),
+    ],
+)
+def test_a_pixel_aspect_is_described_by_its_long_side(aspect, expected):
+    assert describe_pixel_aspect(aspect) == expected
+
+
+@pytest.mark.parametrize(
+    "text",
+    ["1", "0", "6/0", "-6/5", "9/2", "x", "", "1/5", "1.2", " 6/5", "1000/999", "1e100000000"],
+)
+def test_parse_pixel_aspect_refuses_what_the_view_would_not_show(text):
+    """The exponent case hangs in `Fraction` if it ever reaches it."""
+    assert parse_pixel_aspect(text) is None
+
+
+def test_parse_pixel_aspect_round_trips_every_preset_and_the_range_ends():
+    for preset in PIXEL_ASPECT_PRESETS:
+        assert parse_pixel_aspect(str(preset.aspect)) == preset.aspect
+    assert parse_pixel_aspect(str(MIN_PIXEL_ASPECT)) == MIN_PIXEL_ASPECT
+    assert parse_pixel_aspect(str(MAX_PIXEL_ASPECT)) == MAX_PIXEL_ASPECT
 
 
 @pytest.mark.parametrize(

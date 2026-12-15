@@ -268,6 +268,9 @@ def document_to_bmp(doc: Document) -> BmpImage:
             raise BmpError("indexed document has no palette to encode")
         pixels = np.ascontiguousarray(plan.indices)
         palette_bytes: bytes | None = plan.palette.to_rgb_bytes()
+        # An index past a short palette's end gets opaque black, as decode pads it.
+        largest = int(pixels.max()) if pixels.size else 0
+        palette_bytes = palette_bytes.ljust(3 * (largest + 1), b"\0")
     else:
         pixels = np.ascontiguousarray(flat)
         palette_bytes = None

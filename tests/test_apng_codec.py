@@ -314,3 +314,72 @@ def test_declared_frame_count_mismatch_is_a_warning_not_an_error():
     img = decode_frames(tampered)
     assert len(img.frames) == 1
     assert any("acTL declares 5 frames" in w for w in img.warnings)
+
+
+# ---- chunks after the image data ----
+
+_TEXT = b"Comment\x00after the frames"
+
+
+def _two_frame_apng(position: str) -> bytes:
+    return fx.build_apng(
+        2, 2, 8, 3,
+        [
+            {"pixels": np.ones((2, 2), dtype=np.uint8)},
+            {"pixels": np.zeros((2, 2), dtype=np.uint8)},
+        ],
+        palette=RED_TRANSPARENT_PALETTE,
+        trns=RED_TRANSPARENT_TRNS,
+        extra_chunks=((position, "tEXt", _TEXT),),
+    )
+
+
+def _written_types(data: bytes) -> list[str]:
+    return [c.type for c in read_chunks(data)]
+
+
+def test_text_after_the_last_fdat_is_written_after_it_with_its_own_payload():
+    """The animation stand-ins are inserted before the marker in both lists,
+    or acTL would consume the tEXt payload when encode pairs them up."""
+    img = decode_frames(_two_frame_apng("after_idat"))
+    assert img.chunk_order[-2:] == ["IDAT", "tEXt"]
+    out = encode_frames(img)
+    types = _written_types(out)
+    assert types[-2:] == ["tEXt", "IEND"]
+    assert types.index("fdAT") < types.index("tEXt")
+    texts = [c.data for c in read_chunks(out) if c.type == "tEXt"]
+    assert texts == [_TEXT]
+    assert [c.data for c in decode_frames(out).ancillary if c.type == "tEXt"] == [_TEXT]
+
+
+def test_text_between_idat_and_the_next_frame_is_written_after_the_last_frame():
+    img = decode_frames(_two_frame_apng("after_first_idat"))
+    assert "IDAT" in img.chunk_order
+    types = _written_types(encode_frames(img))
+    assert types[-2:] == ["tEXt", "IEND"]
+
+
+def test_text_between_frame_zeros_fctl_and_idat_stays_before_idat():
+    img = decode_frames(_two_frame_apng("before_idat"))
+    assert "IDAT" not in img.chunk_order
+    types = _written_types(encode_frames(img))
+    assert types.index("tEXt") < types.index("IDAT")
+
+
+def test_a_malformed_phys_alone_after_the_frames_leaves_no_marker():
+    bad = fx.build_apng(
+        2, 2, 8, 3,
+        [{"pixels": np.ones((2, 2), dtype=np.uint8)} for _ in range(2)],
+        palette=RED_TRANSPARENT_PALETTE,
+        extra_chunks=(("after_idat", "pHYs", b"\x00"),),
+    )
+    img = decode_frames(bad)
+    assert any("pHYs chunk dropped" in w for w in img.warnings)
+    assert "IDAT" not in img.chunk_order
+
+
+def test_two_idat_markers_refuse_to_encode_frames():
+    img = decode_frames(_two_frame_apng("after_idat"))
+    img.chunk_order = [*img.chunk_order, "IDAT"]
+    with pytest.raises(PngError, match="more than one IDAT"):
+        encode_frames(img)

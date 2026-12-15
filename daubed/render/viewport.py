@@ -22,6 +22,7 @@ bug in an earlier prototype of this view.
 from __future__ import annotations
 
 import math
+import re
 from dataclasses import dataclass
 from fractions import Fraction
 
@@ -35,6 +36,93 @@ PIXEL_ASPECT_SQUARE = Fraction(1)
 #: wide: (3/200) / (4/320) is exactly 6/5. Doom, Heretic, Hexen, Strife and the
 #: Build games all run at that mode.
 PIXEL_ASPECT_TALL = Fraction(6, 5)
+
+#: The range a chosen pixel aspect may take, inclusive. Past 4:1 either way a
+#: pixel is a stripe, and no screen mode anyone draws for is that far out.
+MIN_PIXEL_ASPECT = Fraction(1, 4)
+MAX_PIXEL_ASPECT = Fraction(4)
+
+
+@dataclass(frozen=True)
+class PixelAspectPreset:
+    """A pixel shape named by the screen mode it comes from."""
+
+    #: The mode, as `"320x200 on 4:3"`.
+    mode: str
+    #: Height over width; under 1 is wide.
+    aspect: Fraction
+    #: Who draws at this mode, for a sentence like "as <shown_by> show them".
+    shown_by: str
+
+
+#: The shapes offered by name. Height over width, each the mode's pixel on a
+#: 4:3 screen: (3 / rows) / (4 / columns).
+PIXEL_ASPECT_PRESETS: tuple[PixelAspectPreset, ...] = (
+    PixelAspectPreset("320x200 on 4:3", PIXEL_ASPECT_TALL, "Doom and other 320x200 games"),
+    PixelAspectPreset("256x224 on 4:3", Fraction(6, 7), "256x224 consoles"),
+    PixelAspectPreset("160x200 on 4:3", Fraction(3, 5), "160x200 modes"),
+)
+
+
+def axis_factors(aspect: Fraction) -> tuple[Fraction, Fraction]:
+    """How much each axis is stretched, `(across, down)`, relative to the zoom.
+
+    **The zoom names the pixel's short side.** A tall pixel keeps the zoom
+    across and stretches down, `(1, aspect)`; a wide one keeps it down and
+    stretches across, `(1 / aspect, 1)`. Both factors are therefore at least
+    1, so the smaller axis scale is always the zoom itself and everything that
+    reads one scale (the 1:1 threshold, overlays sized in screen pixels, a
+    tool's reach) keeps its meaning for either shape.
+    """
+    if aspect <= 0:
+        raise ValueError(f"aspect must be positive, got {aspect}")
+    if aspect >= 1:
+        return Fraction(1), Fraction(aspect)
+    return 1 / Fraction(aspect), Fraction(1)
+
+
+def pixel_aspect_terms(aspect: Fraction) -> tuple[str, str]:
+    """`aspect` as its long side over its short one and the word for the long
+    side: `("1.2", "tall")`, `("1.67", "wide")`.
+
+    The number has two decimals with trailing zeros stripped. Two, not one:
+    rounded to one, 256x224's `1.17 wide` would read as `1.2`, the same number
+    as the 320x200 preset beside it.
+    """
+    tall = aspect >= 1
+    ratio = Fraction(aspect) if tall else 1 / Fraction(aspect)
+    number = f"{float(ratio):.2f}".rstrip("0").rstrip(".")
+    return number, "tall" if tall else "wide"
+
+
+def describe_pixel_aspect(aspect: Fraction) -> str:
+    """`"1.2 tall"`, `"1.67 wide"`, or `""` for square."""
+    if aspect == PIXEL_ASPECT_SQUARE:
+        return ""
+    return " ".join(pixel_aspect_terms(aspect))
+
+
+_PIXEL_ASPECT_TEXT = re.compile(r"[0-9]{1,2}(?:/[0-9]{1,2})?")
+
+
+def parse_pixel_aspect(text: str) -> Fraction | None:
+    """A stored pixel aspect (`"6/5"`, height over width) as a `Fraction`, or
+    `None` for anything the view would not show: text that does not parse,
+    square, or a shape outside `MIN_PIXEL_ASPECT` to `MAX_PIXEL_ASPECT`.
+
+    Only `n` or `n/d` with one- or two-digit terms is read, before `Fraction`
+    sees it: `Fraction("1e100000000")` computes the power and hangs, and a
+    settings file is outside text. Two digits hold every shape the Custom
+    dialog makes (terms 1 to 16) and keep a near-square like 1000/999 out."""
+    if not isinstance(text, str) or _PIXEL_ASPECT_TEXT.fullmatch(text) is None:
+        return None
+    try:
+        value = Fraction(text)
+    except ZeroDivisionError:
+        return None
+    if value == PIXEL_ASPECT_SQUARE or not MIN_PIXEL_ASPECT <= value <= MAX_PIXEL_ASPECT:
+        return None
+    return value
 
 #: The steps, ascending. **Integers at and above 1.0; small rationals below.**
 #:
@@ -262,22 +350,26 @@ def largest_fitting(image: Size, viewport: Size) -> int:
 
 
 def displayed_size(size: Size, aspect: Fraction = PIXEL_ASPECT_SQUARE) -> Size:
-    """`size` as it is shown at 100% under a pixel aspect: the width as is,
-    the height stretched by `aspect` and rounded up.
+    """`size` as it is shown at 100% under a pixel aspect: each side stretched
+    by its `axis_factors` term and rounded up, so the long side of the pixel
+    grows and the short side stays as is.
 
-    Fit is asked of this rather than of `size`, so a tall view never picks a
-    step whose stretched image spills past the bottom of the viewport.
+    Fit is asked of this rather than of `size`, so a stretched view never
+    picks a step whose image spills past the edge of the viewport.
     """
-    return Size(size.w, math.ceil(size.h * aspect))
+    fx, fy = axis_factors(aspect)
+    return Size(math.ceil(size.w * fx), math.ceil(size.h * fy))
 
 
 def row_prescale(device_sy: float) -> int | None:
-    """The whole-number vertical enlargement that sharp rows draw from, or
-    `None` when `device_sy` is already whole and a plain blit is exact.
+    """The whole-number enlargement that sharp rows (or columns) draw from,
+    along one axis, or `None` when that axis's device scale is already whole
+    and a plain blit is exact.
 
     Rounded up, so the remaining scale from the enlarged rows down to the
     screen is at most 1 and bilinear sampling only ever blends the one device
-    row that straddles a join between two image rows.
+    row that straddles a join between two image rows. The same holds column by
+    column when it is the width that is stretched.
     """
     nearest = round(device_sy)
     if abs(device_sy - nearest) < 1e-9:
@@ -288,9 +380,10 @@ def row_prescale(device_sy: float) -> int | None:
 def overscroll_margin(
     viewport: Size, scale: float, aspect: Fraction = PIXEL_ASPECT_SQUARE
 ) -> tuple[int, int]:
-    """Overscroll in **scene** units per side: `ceil(viewport / scale)`, and
-    vertically `ceil(viewport.h / (scale * aspect))` since a pixel aspect
-    stretches the vertical scale alone. Still whole scene units either way.
+    """Overscroll in **scene** units per side: `ceil(viewport / scale)` on
+    each axis, where a pixel aspect multiplies the stretched axis's scale by
+    its `axis_factors` term (the height of a tall pixel, the width of a wide
+    one). Still whole scene units either way.
 
     Overscroll is what lets any image pixel be scrolled under any position in
     the viewport, including a corner pixel under the opposite corner. Defined
@@ -309,11 +402,12 @@ def overscroll_margin(
     """
     if scale <= 0.0:
         raise ValueError(f"scale must be positive, got {scale}")
-    if aspect <= 0:
-        raise ValueError(f"aspect must be positive, got {aspect}")
-    vertical = scale if aspect == PIXEL_ASPECT_SQUARE else scale * float(aspect)
+    fx, fy = axis_factors(aspect)
+    # A factor of 1 divides by `scale` alone, so square keeps its exact floats.
+    horizontal = scale if fx == 1 else scale * float(fx)
+    vertical = scale if fy == 1 else scale * float(fy)
     return (
-        math.ceil(viewport.w / scale),
+        math.ceil(viewport.w / horizontal),
         math.ceil(viewport.h / vertical),
     )
 

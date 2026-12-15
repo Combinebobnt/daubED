@@ -510,6 +510,86 @@ def test_the_tall_view_saves_what_the_square_view_saves(canvas):
     assert save_flatten(doc).tobytes() == square.tobytes()
 
 
+#: A 160x200 mode's pixel on a 4:3 screen, 5/3 as wide as it is tall.
+PIXEL_ASPECT_WIDE = Fraction(3, 5)
+
+
+def test_a_wide_view_stretches_across_and_keeps_the_zoom_down(canvas):
+    """The zoom names the pixel's short side: at 3x and 3/5 an image pixel is
+    5 device pixels wide and 3 tall."""
+    canvas.set_document(make_doc(w=64, h=48))
+    _at_scale(canvas, 3.0, PIXEL_ASPECT_WIDE)
+    canvas.centerOn(20.0, 20.0)
+    origin = canvas.mapFromScene(QPointF(0.0, 0.0))
+    point = canvas.mapFromScene(QPointF(10.0, 10.0))
+    assert (point - origin) == QPoint(50, 30)
+    assert canvas.image_position(point)[:2] == (10, 10)
+    assert canvas.scale == 3.0
+
+
+def test_fit_takes_a_wide_view_by_its_stretched_width(canvas, qapp):
+    """320x100 at 3/5 is 534 wide at 100%, so 3x (1602) spills past 1590 and
+    fit takes 2.5x; square it fits at 4x. 1590, not 1600, keeps the test off
+    the boundary where the rounded-up width costs a step."""
+    canvas.resize(
+        1590 + canvas.verticalScrollBar().sizeHint().width(),
+        1100 + canvas.horizontalScrollBar().sizeHint().height(),
+    )
+    qapp.processEvents()
+    assert (canvas.viewport().width(), canvas.viewport().height()) == (1590, 1100)
+    canvas.set_document(make_doc(w=320, h=100))
+    canvas.set_pixel_aspect(PIXEL_ASPECT_WIDE)
+    canvas.zoom_fit()
+    assert canvas.scale == 2.5
+    canvas.set_pixel_aspect(PIXEL_ASPECT_SQUARE)
+    canvas.zoom_fit()
+    assert canvas.scale == 4.0
+
+
+def test_the_horizontal_overscroll_margin_follows_a_wide_aspect(canvas):
+    canvas.set_document(make_doc(w=64, h=48))
+    _at_scale(canvas, 3.0, PIXEL_ASPECT_WIDE)
+    rect = canvas.scene().sceneRect()
+    viewport = canvas._viewport_size()
+    assert -rect.left() == math.ceil(viewport.w / 5.0)
+    assert -rect.top() == math.ceil(viewport.h / 3.0)
+
+
+def test_a_wide_view_under_one_to_one_takes_the_minified_paint(canvas, qapp, monkeypatch):
+    """At 75% and 3/5 columns are 1.25 device pixels and rows 0.75. The paint
+    is a minified one, and the scale handed to the overlays is no bigger than
+    either axis scale, so an overlay sized `N / scale` is at least N device
+    pixels both ways."""
+    from daubed.ui.canvas_widget import CanvasItem
+
+    canvas.set_document(_aspect_checker(64, 48))
+    _at_scale(canvas, 0.75, PIXEL_ASPECT_WIDE)
+    canvas.centerOn(32.0, 24.0)
+    qapp.processEvents()
+    minified, scales = [], []
+    real_minified, real_selection = CanvasItem._paint_minified, CanvasItem._paint_selection
+
+    def paint_minified(self, *args, **kwargs):
+        minified.append(True)
+        return real_minified(self, *args, **kwargs)
+
+    def paint_selection(self, painter, exposed, scale):
+        scales.append(scale)
+        return real_selection(self, painter, exposed, scale)
+
+    monkeypatch.setattr(CanvasItem, "_paint_minified", paint_minified)
+    monkeypatch.setattr(CanvasItem, "_paint_selection", paint_selection)
+    render_to_image(canvas)
+    monkeypatch.undo()
+    assert minified
+    transform = canvas.transform()
+    assert transform.m11() == pytest.approx(1.25)
+    assert transform.m22() == pytest.approx(0.75)
+    assert scales
+    for scale in scales:
+        assert scale <= min(transform.m11(), transform.m22()) + 1e-9
+
+
 # ----------------------------------------------------------------------
 # Alignment: the uneven-cell class
 # ----------------------------------------------------------------------
@@ -9708,14 +9788,20 @@ def _rgb_planes(words: np.ndarray) -> np.ndarray:
     ).astype(np.int32)
 
 
-def _show_tall(canvas, qapp, scale, mode="auto", doc=None, centre=(80.0, 60.0)):
+def _show_tall(
+    canvas, qapp, scale, mode="auto", doc=None, centre=(80.0, 60.0), aspect=PIXEL_ASPECT_TALL
+):
     doc = _aspect_checker() if doc is None else doc
     canvas.set_document(doc)
     canvas.set_zoom_interpolation(mode)
-    _at_scale(canvas, scale, PIXEL_ASPECT_TALL)
+    _at_scale(canvas, scale, aspect)
     canvas.centerOn(*centre)
     qapp.processEvents()
     return doc
+
+
+def _show_wide(canvas, qapp, scale, mode="auto", doc=None, centre=(80.0, 60.0)):
+    return _show_tall(canvas, qapp, scale, mode, doc, centre, aspect=PIXEL_ASPECT_WIDE)
 
 
 def _on_a_column_segment(rgb: np.ndarray) -> np.ndarray:
@@ -9726,6 +9812,16 @@ def _on_a_column_segment(rgb: np.ndarray) -> np.ndarray:
     on_ac = (np.abs(g) <= t) & (np.abs(r + b - 255) <= BLEND_SUM_TOLERANCE)
     on_bd = (np.abs(g - 255) <= t) & (np.abs(b) <= t)
     return on_ac | on_bd
+
+
+def _on_a_row_segment(rgb: np.ndarray) -> np.ndarray:
+    """Per pixel: on the A-B blend (an even row) or the C-D blend (an odd
+    one), within rounding. A mix across a row join is on neither."""
+    r, g, b = rgb[..., 0], rgb[..., 1], rgb[..., 2]
+    t = SHARP_ROWS_TOLERANCE
+    on_ab = (np.abs(b) <= t) & (np.abs(r + g - 255) <= BLEND_SUM_TOLERANCE)
+    on_cd = (np.abs(r - g) <= 2 * t) & (np.abs(r + b - 255) <= BLEND_SUM_TOLERANCE)
+    return on_ab | on_cd
 
 
 def _pure(rgb: np.ndarray, tolerance: int = 0) -> np.ndarray:
@@ -10082,3 +10178,119 @@ def test_the_pixel_grid_lines_sit_on_the_joins(canvas, qapp):
         # A blended row, or the first device row of the next image row.
         joins = (not pure[y, x]) or (plain[y - 1, x] != plain[y, x]).any()
         assert joins, (y, plain[y - 2 : y + 2, x].tolist())
+
+
+# ----------------------------------------------------------------------
+# Pixel aspect: drawing wide pixels' columns
+# ----------------------------------------------------------------------
+
+
+def test_below_three_device_columns_auto_draws_the_hard_columns_nearest_does(canvas, qapp):
+    """100% at 3/5 is 1.67 device columns per image column: a pin, since under
+    the threshold both the long-side gate and a rows-only one draw hard."""
+    doc = _show_wide(canvas, qapp, 1.0, mode="nearest")
+    nearest = _argb(render_to_image(canvas))
+    _show_wide(canvas, qapp, 1.0, mode="auto")
+    auto = _argb(render_to_image(canvas))
+    assert auto.tobytes() == nearest.tobytes()
+    rgb = _rgb_planes(auto)
+    rows, cols = _image_window(canvas, 1.0, doc)
+    window = rgb[rows, cols]
+    assert _pure(window).all()
+    # Along device rows: every image column shows a device column of its own.
+    _assert_rows_are_sharp(window.transpose(1, 0, 2), range(0, window.shape[0], 3))
+
+
+def test_whole_device_columns_take_the_plain_blit(canvas, qapp):
+    """300% at 3/5 is 5 device columns per image column: nothing to blend."""
+    _show_wide(canvas, qapp, 3.0, mode="nearest")
+    nearest = _argb(render_to_image(canvas))
+    _show_wide(canvas, qapp, 3.0, mode="auto")
+    assert _argb(render_to_image(canvas)).tobytes() == nearest.tobytes()
+
+
+@pytest.mark.parametrize("dpr", [1.0, 2.0])
+def test_sharp_columns_blend_only_the_device_column_at_each_join(canvas, qapp, dpr):
+    """400% at 3/5 is 6.67 device columns per image column (13.33 at dpr 2)
+    and 4 whole device rows."""
+    doc = _show_wide(canvas, qapp, 4.0)
+    rgb = _rgb_planes(_argb(render_to_image(canvas, dpr)))
+    rows, cols = _image_window(canvas, dpr, doc)
+    window = rgb[rows, cols]
+    assert window.size
+    # No device pixel mixes the two colours of one image column.
+    bad = ~_on_a_row_segment(window)
+    assert not bad.any(), window[bad][:5]
+    # Along every device row: at most one blended device column per join, and
+    # every image column keeps a pure one.
+    _assert_rows_are_sharp(
+        window.transpose(1, 0, 2), range(window.shape[0]), SHARP_ROWS_TOLERANCE
+    )
+    # Something did blend, or this is the Nearest path by accident.
+    assert (~_pure(window, SHARP_ROWS_TOLERANCE)).any()
+
+
+@pytest.mark.parametrize("aspect", [Fraction(3), Fraction(1, 3)])
+def test_a_short_side_under_two_and_a_half_device_pixels_takes_the_plain_blit(
+    canvas, qapp, aspect
+):
+    """100% at dpr 1.25 and 3 (or 1/3): the long side is 3.75 device pixels,
+    enough for sharp rows, but the short side is 1.25, which enlarging to 2
+    and shrinking would blend across whole image pixels. Auto draws Nearest."""
+    _show_tall(canvas, qapp, 1.0, mode="nearest", aspect=aspect)
+    nearest = _argb(render_to_image(canvas, 1.25))
+    _show_tall(canvas, qapp, 1.0, mode="auto", aspect=aspect)
+    assert _argb(render_to_image(canvas, 1.25)).tobytes() == nearest.tobytes()
+
+
+def test_a_pencil_press_lands_in_the_column_drawn_under_it(canvas):
+    """The hand-computed position: at 400% and 3/5 image column 7 is device
+    columns 47 to 53 right of the image's left edge, and the same 50 columns
+    at 400% square is inside column 12."""
+    from daubed.tools.base import ToolContext
+    from daubed.tools.pencil import PencilTool
+
+    landed = {}
+    for aspect in (PIXEL_ASPECT_WIDE, PIXEL_ASPECT_SQUARE):
+        doc = make_doc(w=64, h=48)
+        canvas.set_document(doc)
+        canvas.set_context_factory(lambda doc=doc: ToolContext(document=doc, palette_index=2))
+        tool = PencilTool()
+        canvas.set_tool(tool)
+        assert tool.option("size") == 1
+        _at_scale(canvas, 4.0, aspect)
+        canvas.centerOn(32.0, 24.0)
+        # With no anchor indent, scene (0, 0) sits at minus the scroll values.
+        left = -canvas.horizontalScrollBar().value()
+        top = -canvas.verticalScrollBar().value()
+        pos = QPoint(left + 50, top + 4 * 10 + 2)
+        send_mouse(canvas, QEvent.MouseButtonPress, pos, Qt.LeftButton, Qt.LeftButton)
+        send_mouse(canvas, QEvent.MouseButtonRelease, pos, Qt.LeftButton)
+        changed = np.argwhere(doc.layers[0].pixels == 2)
+        assert len(changed) == 1, changed
+        landed[aspect] = tuple(int(v) for v in changed[0])
+    assert landed[PIXEL_ASPECT_WIDE] == (10, 7)
+    assert landed[PIXEL_ASPECT_SQUARE] == (10, 12)
+
+
+def test_the_pixel_grid_lines_sit_on_the_column_joins(canvas, qapp):
+    doc = _show_wide(canvas, qapp, 4.0)
+    canvas.set_grid_enabled(False)
+    qapp.processEvents()
+    plain = _rgb_planes(_argb(render_to_image(canvas)))
+    canvas.set_grid_enabled(True)
+    qapp.processEvents()
+    ruled = _rgb_planes(_argb(render_to_image(canvas)))
+    rows, cols = _image_window(canvas, 1.0, doc)
+    # A device row through the middle of an image row, clear of the horizontal lines.
+    top = canvas.mapFromScene(QPointF(0.0, 41.0)).y()
+    y = top + 2
+    pure = _pure(plain, SHARP_ROWS_TOLERANCE)
+    changed = [
+        x for x in range(cols.start, cols.stop) if (plain[y, x] != ruled[y, x]).any()
+    ]
+    assert changed
+    for x in changed:
+        # A blended column, or the first device column of the next image column.
+        joins = (not pure[y, x]) or (plain[y, x - 1] != plain[y, x]).any()
+        assert joins, (x, plain[y, x - 2 : x + 2].tolist())

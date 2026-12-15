@@ -945,3 +945,75 @@ def test_enter_on_the_run_addon_question_answers_no(qapp):
         box.close()
         box.deleteLater()
         qapp.processEvents()
+
+
+# ----------------------------------------------------------------------
+# Pixel Aspect's Custom... dialog
+# ----------------------------------------------------------------------
+
+
+def _aspect_dialog(qapp, current, width=None, height=None):
+    from fractions import Fraction
+
+    dialog = prompts.pixel_aspect_dialog(None, Fraction(current))
+    if width is not None:
+        dialog.width_spin.setValue(width)
+    if height is not None:
+        dialog.height_spin.setValue(height)
+    qapp.processEvents()
+    return dialog
+
+
+def test_the_custom_aspect_dialog_says_what_a_usable_shape_is(qapp):
+    dialog = _aspect_dialog(qapp, "6/5")
+    try:
+        assert (dialog.width_spin.value(), dialog.height_spin.value()) == (5, 6)
+        assert dialog.ok_button.isEnabled()
+        assert dialog.sentence.text() == "Pixels show 1.2 times taller than wide."
+        dialog.width_spin.setValue(5)
+        dialog.height_spin.setValue(3)
+        assert dialog.sentence.text() == "Pixels show 1.67 times wider than tall."
+        assert dialog.ok_button.isEnabled()
+        assert str(dialog.aspect()) == "3/5"
+    finally:
+        dialog.deleteLater()
+
+
+@pytest.mark.parametrize(
+    "width, height, sentence",
+    [
+        (4, 4, "Square: turn Aspect-Corrected View off instead."),
+        (1, 5, "Too far from square: 1:4 to 4:1."),
+        (16, 3, "Too far from square: 1:4 to 4:1."),
+    ],
+)
+def test_the_custom_aspect_dialog_refuses_square_and_past_four(qapp, width, height, sentence):
+    dialog = _aspect_dialog(qapp, "6/5", width, height)
+    try:
+        assert not dialog.ok_button.isEnabled()
+        assert dialog.sentence.text() == sentence
+        # Back to a usable shape, OK comes back.
+        dialog.width_spin.setValue(5)
+        dialog.height_spin.setValue(6)
+        assert dialog.ok_button.isEnabled()
+    finally:
+        dialog.deleteLater()
+
+
+def test_the_custom_aspect_dialog_prefills_from_the_shape_or_from_5_by_6(qapp):
+    """Width is the denominator; terms past the spin boxes start at 5 by 6."""
+    for current, expected in (("3/5", (5, 3)), ("4/15", (15, 4)), ("17/16", (5, 6))):
+        dialog = _aspect_dialog(qapp, current)
+        try:
+            assert (dialog.width_spin.value(), dialog.height_spin.value()) == expected
+        finally:
+            dialog.deleteLater()
+
+
+def test_the_suite_wide_pixel_aspect_recorder_stands_in_for_the_real_prompt(
+    pixel_aspect_prompt,
+):
+    from fractions import Fraction
+
+    assert prompts.ask_pixel_aspect(None, Fraction(6, 5)) is None
+    assert pixel_aspect_prompt.asked == [(Fraction(6, 5),)]

@@ -30,6 +30,7 @@ from daubed.io.tga_doc import (
     losses,
 )
 from tests import codec_probes
+from tests import past_end_fixtures as pef
 from tests import timing_fixtures as tf
 
 SIZE = Size(4, 3)
@@ -506,3 +507,30 @@ def test_a_one_layer_animation_names_the_timing_a_tga_drops(tmp_path):
     The delay case comes back without it.
     """
     tf.check_still_timing(losses, tmp_path, names_source_chunks=True)
+
+
+# ----------------------------------------------------------------------
+# An index past the end of a short palette
+# ----------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("armed", [False, True], ids=["indexed", "armed"])
+@pytest.mark.parametrize("bit_depth, n, past", pef.COVERING_CASES)
+def test_an_index_past_a_short_palette_gets_a_map_that_covers_it(bit_depth, n, past, armed):
+    """The writer pads the colour map with black up to the highest index
+    written, which is what the reader would pad it to, so the file reloads
+    with no short-map warning and the same palette either way. A 4-bit
+    document is written at 8 bits here, so it reaches the short map too.
+
+    Revert: drop the `ljust` from `document_to_tga`. The warning returns.
+    """
+    pef.check_covering_table(reload, tga_codec.SHORT_MAP_WARNING, bit_depth, n, past, armed)
+
+
+def test_a_map_with_no_index_past_its_end_is_written_as_it_was():
+    doc = indexed_doc(n=40)
+    doc.layers[0].pixels[1, 1] = 3
+
+    written = document_to_tga(doc)
+
+    assert written.palette == make_palette(40).to_rgb_bytes()

@@ -169,6 +169,27 @@ def test_the_editor_buttons_trigger_the_menu_actions_and_follow_their_state(
     dialog.close()
 
 
+def test_the_editor_buttons_tooltips_drop_the_reason_once_it_no_longer_holds(
+    window, tmp_path
+):
+    """Opened with nothing copied, Apply's tip is the reason; after Copy it
+    must be the plain tip again, not the reason copied once at build."""
+    _open(window, tmp_path, a=Point(3, 4))
+    window.show_offsets_editor()
+    dialog = window._offsets_dialog
+    reason = _apply(window).statusTip()
+    plain = window._command_tips["image-offsets-apply"]
+    assert reason != plain
+    assert dialog.apply_button.toolTip().startswith(reason)
+
+    QTest.mouseClick(dialog.copy_button, Qt.LeftButton)
+
+    assert dialog.apply_button.isEnabled()
+    assert dialog.apply_button.toolTip().startswith(plain)
+    assert reason not in dialog.apply_button.toolTip()
+    dialog.close()
+
+
 def test_enter_in_a_box_records_one_set_and_fires_neither_button(window, tmp_path):
     """An autoDefault button would take the Enter the spin box passes up."""
     e = _open(window, tmp_path, a=Point(3, 4))

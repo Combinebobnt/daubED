@@ -609,6 +609,18 @@ def zoom_level_prompt(monkeypatch):
     return recorder
 
 
+@pytest.fixture(autouse=True)
+def pixel_aspect_prompt(monkeypatch):
+    """Replace View > Pixel Aspect > Custom...'s dialog, a modal `QDialog`,
+    for every test. Default None, a cancel, so the shape stays put unless a
+    test sets `.answer` to a `Fraction`; `.asked` holds `(current,)` per call."""
+    from daubed.ui import prompts
+
+    recorder = _AnswerRecorder(None)
+    monkeypatch.setattr(prompts, "ask_pixel_aspect", recorder)
+    return recorder
+
+
 class _AnswerRecorder:
     """Stands in for a one-question prompt: answers `.answer` and keeps the
     arguments after `parent` from every call in `.asked`, and its keywords

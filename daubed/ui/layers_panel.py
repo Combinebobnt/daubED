@@ -1541,6 +1541,17 @@ class LayersPanel(QDockWidget):
         order = commands.moved_layer_order(count, self.selected_indices(), to)
         return order != list(range(count))
 
+    def move_refused_by_depth(self, to) -> bool:
+        """Whether moving the selection by `to` would move something but is
+        refused only because a group would nest too deep."""
+        document = self._document
+        if document is None or not document.layer_groups:
+            return False
+        nodes = self.selected_nodes()
+        return commands.nodes_would_move(document, nodes, to) and not commands.can_move_nodes(
+            document, nodes, to
+        )
+
     def _on_select_requested(self, uid: int, mode: str) -> None:
         document = self._document
         if document is None:

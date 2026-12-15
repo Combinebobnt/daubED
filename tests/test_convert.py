@@ -905,6 +905,120 @@ def test_the_renumbering_warning_is_not_appended_twice():
     assert len(doc.warnings) == 1
 
 
+def _ten_entry_doc(pixels, alpha_zero=()) -> Document:
+    """Ten distinct opaque entries, no duplicates, with each `(index, rgb)` in
+    `alpha_zero` made alpha 0 with that RGB."""
+    entries = np.zeros((10, 4), dtype=np.uint8)
+    for i in range(10):
+        entries[i] = (20 + i * 20, 200 - i * 15, 30 + i * 7, 255)
+    for index, rgb in alpha_zero:
+        entries[index] = (*rgb, 0)
+    pixels = np.array(pixels, dtype=np.uint8)
+    return Document(
+        size=Size(pixels.shape[1], pixels.shape[0]),
+        kind=PixelKind.INDEX8,
+        layers=[Layer(pixels=pixels)],
+        palette=Palette(entries=entries, trns_length=10 if alpha_zero else None),
+    )
+
+
+@pytest.mark.parametrize("pixels, alpha_zero, landing", [
+    # An exact (0, 0, 0, 0) entry wins over a lower transparent one.
+    ([[1, 12, 3], [7, 12, 2]], [(3, (9, 9, 9)), (7, (0, 0, 0))], 7),
+    # The transparent entry, at 5 and holding a colour of its own.
+    ([[1, 10, 5], [14, 2, 10]], [(5, (40, 50, 60))], 5),
+    # No alpha-0 entry: the one appended at the end, so index 10 stays put.
+    ([[1, 10, 13], [13, 2, 10]], [], 10),
+    ([[1, 10, 4], [10, 2, 10]], [], None),
+], ids=["exact-entry", "transparent-at-5", "appended-past", "appended-equal"])
+def test_a_pixel_past_the_palettes_end_is_counted_where_the_fallback_moves_it(
+    pixels, alpha_zero, landing
+):
+    """Such a pixel reads (0, 0, 0, 0) in truecolour, so converting back with
+    no remembered index puts it wherever that colour goes. The warning says
+    so, with the count and index the conversion itself then produces, and
+    says nothing when the pixel lands on its own index. No palette here has a
+    duplicate entry, so none of this comes from the duplicate-colour rule.
+
+    Revert: leave the past-end sentence out of `renumbering_warnings`. Every
+    case with a landing goes silent.
+    """
+    doc = _ten_entry_doc(pixels, alpha_zero)
+    before = doc.layers[0].pixels.copy()
+
+    message = convert.renumbering_warning(doc)
+    commands.convert_to_rgba(doc)
+    doc.former_indices = None
+    commands.convert_to_indexed(doc)
+
+    after = doc.layers[0].pixels
+    moved = before != after
+    if landing is None:
+        assert message is None
+        assert not moved.any()
+        return
+    assert np.all(after[moved] == landing)
+    assert message is not None
+    assert message.startswith(
+        f"{int(moved.sum())} pixel(s) used an index past the end of the palette"
+    )
+    assert f"on index {landing}," in message
+    assert doc.warnings == [message]
+
+
+def test_opening_a_past_end_file_as_truecolour_announces_nothing_but_remembers_it():
+    """The save back restores a past-end pixel exactly through its remembered
+    index, so opening the file says nothing about it; the memo, which the
+    fallback conversion shows, still carries the sentence.
+
+    Revert: announce the whole text in `convert_to_rgba`. The warning appears.
+    """
+    doc = _ten_entry_doc([[1, 10, 5], [14, 2, 10]], [(5, (40, 50, 60))])
+    before = doc.layers[0].pixels.copy()
+
+    commands.convert_to_rgba(doc, restore_on_save=True)
+
+    assert doc.warnings == []
+    assert "past the end of the palette" in doc.former_renumbering_warning
+    written = convert.writeback_to_source_palette(doc, save_flatten(doc))
+    np.testing.assert_array_equal(written.indices, before)
+
+
+def test_a_duplicate_and_a_past_end_pixel_are_both_said_and_only_one_announced():
+    """Both kinds in one file: the memo joins the two sentences under one
+    closing line, and opening as truecolour announces the duplicate alone.
+
+    Revert: announce the whole text in `convert_to_rgba`. The announcement
+    gains the past-end sentence.
+    """
+    doc = _ten_entry_doc([[1, 8, 5], [12, 2, 8]], [(5, (40, 50, 60))])
+    entries = doc.palette.entries.copy()
+    entries[8] = entries[2]  # a duplicate of index 2, all four channels
+    doc.palette = Palette(entries=entries, trns_length=10)
+
+    commands.convert_to_rgba(doc, restore_on_save=True)
+
+    memo = doc.former_renumbering_warning
+    closing = "The image looks identical; the indices saved to the file are not."
+    assert memo.count(closing) == 1 and memo.endswith(closing)
+    assert "2 pixel(s) used a colour that appears at more than one" in memo
+    assert "1 pixel(s) used an index past the end of the palette" in memo
+    assert len(doc.warnings) == 1
+    assert "2 <- [8]" in doc.warnings[0] and doc.warnings[0].endswith(closing)
+    assert "past the end" not in doc.warnings[0]
+
+
+def test_a_remembered_round_trip_brings_past_end_pixels_home_and_says_nothing():
+    doc = _ten_entry_doc([[1, 10, 5], [14, 2, 10]], [(5, (40, 50, 60))])
+    before = doc.layers[0].pixels.copy()
+
+    commands.convert_to_rgba(doc)
+    commands.convert_to_indexed(doc)
+
+    np.testing.assert_array_equal(doc.layers[0].pixels, before)
+    assert doc.warnings == []
+
+
 # ----------------------------------------------------------------------
 # Writing back to the palette a document was opened from
 # ----------------------------------------------------------------------

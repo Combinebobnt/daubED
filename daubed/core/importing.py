@@ -60,8 +60,9 @@ class ImportRefused(Exception):
 def _covered(source: Document, pixels: np.ndarray) -> np.ndarray:
     """Pixels a by-index source actually paints. Read from the palette's
     per-index alpha, never from a single transparent index, so a picture's
-    reserved gap index, a fence texture's 255 and a gapless flat are one rule."""
-    return source.palette.entries[pixels, 3] != 0
+    reserved gap index, a fence texture's 255 and a gapless flat are one rule.
+    An index past a short palette's end paints nothing, as it displays."""
+    return source.palette.opaque_lut[pixels]
 
 
 def check_by_index(source: Document, target: Document) -> None:

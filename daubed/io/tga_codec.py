@@ -88,6 +88,14 @@ READABLE_TYPES = (
 )
 RLE_TYPES = (TYPE_RLE_COLOURMAP, TYPE_RLE_TRUECOLOUR, TYPE_RLE_GREYSCALE)
 
+#: A pixel index past the end of a short colour map, which decode pads with
+#: black. Named so the writer's tests and the corpus harness can match on it.
+SHORT_MAP_WARNING = (
+    "this TGA uses index {largest} but its colour map has only {entries} "
+    "entries; the map was padded with black rather than the pixels being "
+    "remapped"
+)
+
 #: Depths `encode` writes: 8-bit colour-mapped, 24-bit BGR, 32-bit BGRA. 15,
 #: 16 and greyscale are readable and not writable on purpose, the same
 #: narrowing `bmp_codec` refuses for 16bpp BMP.
@@ -577,11 +585,7 @@ def decode(data: bytes) -> TgaImage:
                 palette_alphas = palette_alphas + bytes(
                     [255] * (largest + 1 - entries)
                 )
-            warnings.append(
-                f"this TGA uses index {largest} but its colour map has only "
-                f"{entries} entries; the map was padded with black rather than "
-                "the pixels being remapped"
-            )
+            warnings.append(SHORT_MAP_WARNING.format(largest=largest, entries=entries))
 
     return TgaImage(
         width=header.width,

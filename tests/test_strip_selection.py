@@ -290,6 +290,16 @@ def test_new_group_moves_an_already_grouped_image(window, tmp_path, monkeypatch,
     assert window.document_groups["Old"].paths == []
 
 
+def test_new_group_greyed_for_several_untitled_images_names_them_all(window):
+    window.new_file(Size(8, 8))
+    first = window._docset.active
+    window.new_file(Size(8, 8))
+    _select(window, first, window._docset.active)
+    action = window._actions["window-group-new"]
+    assert not action.isEnabled()
+    assert action.statusTip() == "Save the selected images first: a group lists saved files."
+
+
 def test_new_group_uses_selection_even_with_an_untitled_active_image(window, tmp_path, monkeypatch):
     e = _open(window, tmp_path, "a", "b", "outside")
     window.new_file(Size(8, 8))

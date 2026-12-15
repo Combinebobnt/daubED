@@ -131,6 +131,9 @@ def test_every_row_round_trips_from_one_window_to_another(make_window, tmp_path)
     assert failed == []
     # Applied live, not only stored: the one row whose effect is a rebuild.
     assert b.options_strip.wrap is PREFERENCE_SAMPLES["wrap_tool_options"]
+    # The view's on/off and its shape arrive as two rows, and both show.
+    assert b._aspect_action.isChecked() is PREFERENCE_SAMPLES["aspect_corrected_view"]
+    assert str(b.canvas.pixel_aspect) == PREFERENCE_SAMPLES["pixel_aspect"]
 
 
 def test_an_imported_theme_travels_embedded_and_installs_where_none_exists(

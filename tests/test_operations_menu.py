@@ -1890,7 +1890,7 @@ class _Counter:
     def __init__(self):
         self.calls = 0
 
-    def __call__(self):
+    def __call__(self, **kwargs):
         self.calls += 1
 
 

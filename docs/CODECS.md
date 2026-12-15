@@ -70,6 +70,42 @@ so nothing pins a digest. Randomness comes only from `numpy.random.PCG64`'s raw 
 file from its name, and no set iteration decides order or content; a test runs the generator under
 two hash seeds in two processes and requires identical output.
 
+## An index past the end of a short palette
+
+A malformed indexed file can hold a pixel whose index is at or past the end of its `PLTE`. Paint
+tools cannot make one, so it only ever arrives in a file. **The document keeps that index verbatim
+and displays it as transparent**: the palette's LUTs are padded to 256 entries, and nothing remaps
+the pixel into range, which would be the requantisation this program refuses everywhere else.
+What each writer does with it, opened indexed or opened as truecolour with save-back on (where the
+remembered index brings it back):
+
+- **PNG, `.daub`, APNG, TIFF, PCX, ICO and CUR** keep the index. TIFF, PCX, ICO and CUR pad their
+  colour table with opaque black; ICO and CUR reload the entry the pixel uses as `(0, 0, 0, 0)`,
+  so it stays transparent.
+- **BMP and TGA** keep the index and pad the colour table with opaque black up to the highest
+  index written, which is exactly what their readers pad a short table to, so the file reloads
+  with the same palette and without the reader's short-table warning. Black because the
+  document's colour for such an index is `(0, 0, 0, 0)`; opaque because these tables carry no
+  alpha.
+- **GIF** keeps the index and sizes its colour table to cover the highest index in any frame,
+  padded with opaque black, rather than refusing an index past the power-of-two table its
+  palette would otherwise round up to.
+- **A Doom picture lump** writes the pixel as a post gap, like any transparent pixel, so it
+  reloads as the gap index. A **flat** and a **Quake MIPTEX** have no transparency and write the
+  index verbatim, as they do a transparent in-range index.
+- **WebP, AVIF and OpenRaster** store colour, so the pixel reloads as truecolour `(0, 0, 0, 0)`.
+  JPEG has no alpha and writes it as a colour.
+- **Converting to indexed with no remembered index** puts the pixel, `(0, 0, 0, 0)` in
+  truecolour, on the first entry holding exactly that colour, else the lowest transparent entry,
+  else a transparent entry appended at the palette's end (so an index equal to the old length
+  stays put). The renumbering warning counts it when that is not its own index, but opening a
+  file as truecolour does not announce it, since the save back restores it exactly.
+
+No writer names "will turn opaque black" as a save-time loss: `losses` answers without a pixel
+scan, the shape only comes from a malformed file, and Pillow already shows such a pixel as opaque
+black, in the PNG it came from as much as in a BMP. The generated corpus carries the shape in
+every leg.
+
 ## The codec contract
 
 **Why the writer methods are all-or-nothing.** A writing codec implements `save`, `losses(doc)`

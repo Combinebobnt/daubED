@@ -55,11 +55,17 @@ REQUIRED_TAGS = {
     # Chunk orders real files carry, once each is enough to exercise the order.
     "grab-before-plte": 5,
     "grab-after-trns": 5,
+    "grab-between-plte-trns": 5,
     "grab-after-plte": 1,
     "order-time-phys-gama-plte": 1,
     "order-phys-iccp-chrm": 1,
+    # An index past a short PLTE's end: every leg's own treatment of it runs
+    # over these, so dropping the row would leave each leg green.
+    "index-past-plte": 8,
     # The CRC-repair pin's floor is 2; four gives it headroom.
     "grab-bad-crc": 4,
+    # The post-IDAT positive controls' floor.
+    "after-idat": 5,
     "size-huge": 2,
     "past-lump-limit": 1,
     # The iCCP pin's floor.
@@ -78,7 +84,7 @@ REQUIRED_TAGS = {
 #: and family labels a test selects by.
 _STRUCTURAL = re.compile(
     r"^(ct\d-d\d+|plte-.+|trns-.+|grab(-.+)?|chunk-.+|iccp|normalized|16-bit|interlaced"
-    r"|size-.+|row-padding|extensionless|alpha-partial)$"
+    r"|size-.+|row-padding|extensionless|alpha-partial|after-idat)$"
 )
 
 #: A Doom-family sprite lump name: four characters, a frame, a rotation, and
@@ -244,6 +250,11 @@ def _observed_tags(file, report, chunks, image) -> set[str]:
                 tags.add("grab-after-trns" if "tRNS" in order else "grab-after-plte")
             else:
                 tags.add("grab-between-plte-trns")
+    # Any chunk but IDAT or IEND after the first IDAT; not any non-IEND chunk,
+    # which would count the second IDAT of every split file.
+    types = [c.type for c in chunks]
+    if any(t not in ("IDAT", "IEND") for t in types[types.index("IDAT") :]):
+        tags.add("after-idat")
     if report["color_type"] in (4, 6):
         alpha = image.pixels[..., -1]
         if np.any((alpha > 0) & (alpha < 255)):
@@ -328,6 +339,17 @@ def test_every_required_shape_is_present_often_enough():
     short = {t: (counts.get(t, 0), need) for t, need in REQUIRED_TAGS.items()
              if counts.get(t, 0) < need}
     assert not short, short
+
+
+def test_the_flat_leg_sees_an_index_past_the_end_of_a_short_palette():
+    """A flat has no transparency, so it writes such an index verbatim; only
+    flat-sized files reach that half of the lump leg."""
+    tagged = [f for f in make_corpus.corpus_files()
+              if f.has("index-past-plte") and f.has("flat")]
+    assert len(tagged) >= 2
+    for file in tagged:
+        img = png_codec.decode(file.data)
+        assert doom_codec.flat_size_for(img.width * img.height) == (img.width, img.height)
 
 
 def test_past_lump_limit_files_are_past_the_lump_codecs_limit():

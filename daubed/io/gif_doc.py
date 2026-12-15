@@ -603,7 +603,10 @@ def document_to_gif(doc: Document) -> GifImage:
     if len(palette) > 256:
         raise GifError("a GIF palette holds at most 256 colours")
 
-    table_size = color_table_size(len(palette))
+    # Sized to cover an index past the palette's end too, which the padding
+    # writes as opaque black; the armed path's writeback can restore one.
+    largest = max((int(f.max()) for f in frame_indices if f.size), default=0)
+    table_size = color_table_size(max(len(palette), largest + 1))
     padded = np.zeros((table_size, 4), dtype=np.uint8)
     padded[: len(palette)] = palette.entries
     padded_rgb = np.ascontiguousarray(padded[:, :3]).tobytes()

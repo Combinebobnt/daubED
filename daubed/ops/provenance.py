@@ -92,7 +92,12 @@ def tag_new_items(history, before, provenance: StepProvenance) -> int:
 
 
 def apply_tagged(
-    operation, document, values: Mapping[str, Any], progress: Progress | None = None
+    operation,
+    document,
+    values: Mapping[str, Any],
+    progress: Progress | None = None,
+    *,
+    prepared=None,
 ) -> bool:
     """`operation.apply(document, values)`, then tag every item it pushed
     with one shared `StepProvenance`. Returns what `apply` returned.
@@ -101,13 +106,19 @@ def apply_tagged(
     after `set_option` on the window's path, the resolved dict on a replay's
     or a script's. A no-op, a cancel, a refusal or an exception pushes
     nothing new, so nothing is tagged.
+
+    `prepared`, a finished preview render the operation may commit instead
+    of computing again, reaches a long-running operation's `apply` only when
+    given, so an operation whose `apply` takes no such keyword is never
+    handed one.
     """
     tag = provenance_for(type(operation).name, values, document)
     history = document.history
     before = history.undo_items()
     if type(operation).long_running:
+        extra = {} if prepared is None else {"prepared": prepared}
         changed = operation.apply(
-            document, values, progress if progress is not None else NULL_PROGRESS
+            document, values, progress if progress is not None else NULL_PROGRESS, **extra
         )
     else:
         changed = operation.apply(document, values)

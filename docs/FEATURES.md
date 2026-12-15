@@ -198,8 +198,11 @@ short version, and `CHANGELOG.md` is the full inventory.
   A frame row in the Layers panel steps through the frames (`,` and `.`),
   edits each frame's delay, and turns on an onion skin of its neighbours.
   `View > Animation > Play Animation` previews the frames in a loop on the canvas.
-- **Aspect-Corrected View** (`View > Aspect-Corrected View`) draws pixels 1.2
-  times taller, as a 320x200 game shows them. It changes the display only.
+- **Aspect-Corrected View** (`View > Aspect-Corrected View`) draws pixels at
+  the shape an old game's screen gives them, picked under `View > Pixel
+  Aspect`: 1.2 times taller (320x200 on 4:3, the default), 1.17 or 1.67
+  times wider (256x224 and 160x200 on 4:3), or a custom shape from four
+  times taller to four times wider. It changes the display only.
 - **Reference panel**: keeps other pictures in view while you draw, picks
   colours from them (the nearest palette entry on an indexed image) and can
   show one under or over the canvas. A reference is never saved with the image.

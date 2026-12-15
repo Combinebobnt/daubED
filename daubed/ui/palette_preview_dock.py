@@ -505,8 +505,13 @@ class PalettePreviewDock(QDockWidget):
         self._document = document
         reason = ineligibility(document)
         eligible = reason is None
-        for action in (self.light_action, self.cycle_action):
+        for action, tip in (
+            (self.light_action, LIGHT_ACTION_TIP),
+            (self.cycle_action, CYCLE_ACTION_TIP),
+        ):
             action.setEnabled(eligible)
+            # The reason travels with the action, so Find Command and a menu hover show it.
+            action.setStatusTip(reason if document is not None and reason else tip)
         for widget in (self.light_check, self.cycle_check):
             widget.setEnabled(eligible)
         self.reason.setText(reason or "")

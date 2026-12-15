@@ -159,6 +159,9 @@ POLICY = {
         "new_image_open_on_last preference is on"),
     "TilingDialog": Remembers(
         "view state: canvas.symmetry and Settings.tiling_lattice"),
+    "PixelAspectDialog": Remembers(
+        "view state: MainWindow.pixel_aspect_choice and Settings.pixel_aspect, "
+        "which the dialog opens on"),
     # Gaps this module closes.
     "GeometryDialog": Remembers("DialogMemory, keys RESIZE and CANVAS_SIZE"),
     "OffsetDialog": Remembers("DialogMemory, keys OFFSET_IMAGE and OFFSET_LAYER"),

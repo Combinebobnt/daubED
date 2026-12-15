@@ -332,7 +332,8 @@ def test_corpus_round_trip_via_convert():
     # agreement alone can pass over an inert corpus. This pins *which* files
     # renumber in the fallback sub-leg: the generator tags a file `renumbers`
     # when a pixel sits on an entry that is not the first of its identical-RGBA
-    # group, which is the one way first-match lookup can move an index.
+    # group, or on an index past a short PLTE's end that (0, 0, 0, 0) does not
+    # land back on. Those are the two ways the fallback can move an index.
     tagged = _tagged("renumbers")
     assert tagged, "no corpus file is built to renumber, so this leg tests nothing"
     assert run.renumbered == tagged, (
@@ -495,6 +496,63 @@ def test_an_iccp_rewritten_on_save_fails_the_corpus_colour_check(monkeypatch):
             mismatches = set(result["mismatches"])
             assert {"doc:colour", "native:colour", "apng:colour"} <= mismatches, name
             assert not {m for m in mismatches if "ancillary" in m}, name
+
+
+_POST_IDAT_LEGS = {"post_idat_order", "doc:post_idat_order", "native:post_idat_order",
+                   "apng:post_idat_order"}
+
+
+def _after_idat_files() -> list[tuple[str, bytes]]:
+    files = [(f.name, f.data) for f in corpus_files() if f.has("after-idat")]
+    assert len(files) >= 5, f"only {len(files)} corpus files carry a chunk after IDAT"
+    return files
+
+
+def _post_idat_mismatches(name: str, data: bytes) -> set[str]:
+    with tempfile.TemporaryDirectory() as scratch:
+        result = check_one(
+            name, data, via_document=True, via_native=Path(scratch), via_apng=Path(scratch)
+        )
+    assert result["ok"] or result["mismatches"], (name, result["error"])
+    return set(result["mismatches"])
+
+
+def test_chunks_moved_ahead_of_idat_fail_every_post_idat_check(monkeypatch):
+    """Positive control: a decoder that forgets where the image data sat
+    writes the chunks back ahead of it, on every leg."""
+    real = png_codec.decode
+
+    def forgetting(data):
+        img = real(data)
+        img.chunk_order = [t for t in img.chunk_order if t != png_codec.IDAT_MARKER]
+        return img
+
+    files = _after_idat_files()
+    monkeypatch.setattr(png_codec, "decode", forgetting)
+    for name, data in files:
+        assert _POST_IDAT_LEGS <= _post_idat_mismatches(name, data), name
+
+
+def test_chunks_dropped_after_idat_fail_only_the_post_idat_check(monkeypatch):
+    """Positive control for what only the new check sees: a save that drops
+    every chunk after the image data leaves the set and order before it alone,
+    so no ancillary check fires."""
+    real = png_doc._save_consequences
+
+    def dropping(*args, **kwargs):
+        order, ancillary = real(*args, **kwargs)
+        if png_codec.IDAT_MARKER not in order:
+            return order, ancillary
+        cut = order.index(png_codec.IDAT_MARKER)
+        kept = sum(1 for t in order[:cut] if t not in ("PLTE", "tRNS"))
+        return order[:cut], ancillary[:kept]
+
+    files = _after_idat_files()
+    monkeypatch.setattr(png_doc, "_save_consequences", dropping)
+    for name, data in files:
+        mismatches = _post_idat_mismatches(name, data)
+        assert _POST_IDAT_LEGS - {"post_idat_order"} <= mismatches, name
+        assert not {m for m in mismatches if "ancillary" in m}, name
 
 
 @pytest.mark.parametrize(

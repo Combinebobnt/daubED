@@ -1,0 +1,73 @@
+name: bench
+# The timing bench (daubed/perf_bench.py) from source on Linux and Windows in
+# one run, for a cell-by-cell comparison of the two platforms. Run by hand
+# only; it gates nothing. Each report is in the log and attached to the run:
+# python -m daubed.perf_bench --compare bench-ubuntu-22.04.txt bench-windows-2025.txt
+# Each runner image runs on its own hardware, so a ratio here is a ratio of
+# machines as well as of platforms.
+on:
+  workflow_dispatch:
+    inputs:
+      sizes:
+        description: Image sizes for the compute cells, comma-separated; empty for the bench's default
+        type: string
+        default: ''
+permissions:
+  contents: read
+jobs:
+  bench:
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-22.04, windows-2025]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.11'
+          cache: pip
+          cache-dependency-path: constraints.txt
+
+      - uses: ./.github/actions/qt-linux-libs
+        if: runner.os == 'Linux'
+
+      - uses: ./.github/actions/install-deps
+
+      # The bench never picks a Qt platform itself: xcb under Xvfb here, so
+      # the display cells get a Linux figure too.
+      - name: Run the bench (Linux)
+        if: runner.os == 'Linux'
+        env:
+          SIZES: ${{ inputs.sizes }}
+          RUNNER_LABEL: ${{ matrix.runner }}
+        run: |
+          args=(--out "bench-$RUNNER_LABEL.txt")
+          if [ -n "$SIZES" ]; then args+=(--sizes "$SIZES"); fi
+          xvfb-run -a env QT_QPA_PLATFORM=xcb python -m daubed.perf_bench "${args[@]}"
+
+      - name: Run the bench (Windows)
+        if: runner.os == 'Windows'
+        env:
+          SIZES: ${{ inputs.sizes }}
+          RUNNER_LABEL: ${{ matrix.runner }}
+          QT_QPA_PLATFORM: windows
+        run: |
+          args=(--out "bench-$RUNNER_LABEL.txt")
+          if [ -n "$SIZES" ]; then args+=(--sizes "$SIZES"); fi
+          python -m daubed.perf_bench "${args[@]}"
+
+      - uses: actions/upload-artifact@v6
+        if: always()
+        with:
+          name: bench-${{ matrix.runner }}
+          path: bench-${{ matrix.runner }}.txt
+          if-no-files-found: warn
+          retention-days: 30

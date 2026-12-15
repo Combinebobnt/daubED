@@ -28,10 +28,13 @@ from daubed.io.gif_codec import (
     DISPOSAL_PREVIOUS,
     DISPOSAL_UNSPECIFIED,
     GifError,
+    GifImage,
     decode,
+    encode,
 )
 from daubed.io.refusal import SaveRefusal
 from tests import gif_fixtures as fx
+from tests import past_end_fixtures as pef
 
 SIZE = Size(4, 4)
 
@@ -988,3 +991,55 @@ def test_the_truecolour_branch_drops_the_background_index():
 
     assert doc.kind is PixelKind.RGBA8
     assert doc.background_index is None
+
+
+# ----------------------------------------------------------------------
+# An index past the end of a short palette
+# ----------------------------------------------------------------------
+
+
+def _through_gif(doc: Document) -> tuple[GifImage, Document]:
+    written = gif_doc.document_to_gif(doc)
+    return written, gif_doc.document_from_gif(decode(encode(written)))
+
+
+@pytest.mark.parametrize("armed", [False, True], ids=["indexed", "armed"])
+def test_an_index_past_the_table_a_short_palette_pads_to_grows_the_table(armed):
+    """100 entries pad to a 128 table, which index 180 is past, so the table
+    grows to 256 rather than the encoder failing on an index its alphabet
+    cannot hold. The armed path counts too: its writeback restores the index.
+
+    Revert: size the table from `len(palette)` alone in `document_to_gif`.
+    Both cases raise `GifError` again.
+    """
+    doc = pef.past_end_doc(100, 180, armed=armed)
+
+    written, reloaded = _through_gif(doc)
+
+    assert len(written.frames[0].palette) == 3 * 256
+    assert len(reloaded.palette) == 256
+    assert np.array_equal(reloaded.layers[0].pixels, pef.past_end_pixels(100, 180))
+
+
+def test_a_past_end_index_in_a_later_frame_alone_still_sizes_the_shared_table():
+    palette = pef.make_palette(100, transparent=None)
+    first = (np.arange(16) % 100).astype(np.uint8).reshape(4, 4)
+    second = first.copy()
+    second[2, 1] = 180
+    doc = Document(
+        size=SIZE, kind=PixelKind.INDEX8, palette=palette,
+        layers=[Layer(pixels=first.copy(), name="A"), Layer(pixels=second.copy(), name="B")],
+    )
+
+    written, reloaded = _through_gif(doc)
+
+    assert [len(f.palette) for f in written.frames] == [3 * 256, 3 * 256]
+    assert np.array_equal(reloaded.layers[0].pixels, first)
+    assert np.array_equal(reloaded.layers[1].pixels, second)
+
+
+def test_a_past_end_index_inside_the_power_of_two_pad_keeps_the_table_size():
+    written, reloaded = _through_gif(pef.past_end_doc(40, 40))
+
+    assert len(written.frames[0].palette) == 3 * 64
+    assert np.array_equal(reloaded.layers[0].pixels, pef.past_end_pixels(40, 40))

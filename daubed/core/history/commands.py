@@ -535,6 +535,12 @@ def _node_move(document: Document, nodes: Sequence[Node], to) -> tuple[_TreeEdit
     )
 
 
+def nodes_would_move(document: Document, nodes: Sequence[Node], to) -> bool:
+    """Whether the move changes the tree, before the depth limit is asked:
+    `can_move_nodes` false with this true means only the depth refuses it."""
+    return _node_move(document, nodes, to)[1]
+
+
 def can_move_nodes(document: Document, nodes: Sequence[Node], to) -> bool:
     edit, moved = _node_move(document, nodes, to)
     return moved and all(
@@ -911,13 +917,13 @@ def convert_to_rgba(
     # document is truecolour the indices it would compare against are gone.
     # Computed for every conversion, not only the save-back one, because
     # `to_indexed` needs it too and has no other way to get an accurate answer.
-    message = convert.renumbering_warning(document)
+    announced, message = convert.renumbering_warnings(document)
     if restore_on_save:
         # *Announced* only for the save-back case, though: a user who chose
         # truecolour deliberately is not promised a way home, so there is no
         # coming rewrite to warn them about yet.
-        if message is not None and message not in document.warnings:
-            document.warnings.append(message)
+        if announced is not None and announced not in document.warnings:
+            document.warnings.append(announced)
 
     document.former_renumbering_warning = message
     # Keyed by the *new* layer's uid, which exists already: `_replacement`

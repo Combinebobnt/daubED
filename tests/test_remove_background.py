@@ -751,7 +751,7 @@ def test_a_select_refreshes_the_selection_only_and_is_recorded(window, monkeypat
     document = _adopt(window, _rgba_document())
     calls = []
     monkeypatch.setattr(window, "_after_selection_change", lambda: calls.append("selection"))
-    monkeypatch.setattr(window, "_after_history_change", lambda *a: calls.append("history"))
+    monkeypatch.setattr(window, "_after_history_change", lambda *a, **k: calls.append("history"))
     window.start_macro_recording()
     assert window._apply_operation("remove_background", SUBJECT)
     assert calls == ["selection"]

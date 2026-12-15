@@ -12,11 +12,30 @@ rule, and so does the addon loader that `confirm_addon` answers for.
 """
 
 from enum import Enum, auto
+from fractions import Fraction
 from pathlib import Path
 from typing import Literal
 
 from PyQt5.QtCore import Qt
-from PyQt5.QtWidgets import QComboBox, QInputDialog, QLabel, QMessageBox
+from PyQt5.QtWidgets import (
+    QComboBox,
+    QDialog,
+    QDialogButtonBox,
+    QHBoxLayout,
+    QInputDialog,
+    QLabel,
+    QMessageBox,
+    QSpinBox,
+    QVBoxLayout,
+)
+
+from daubed.render.viewport import (
+    MAX_PIXEL_ASPECT,
+    MIN_PIXEL_ASPECT,
+    PIXEL_ASPECT_SQUARE,
+    PIXEL_ASPECT_TALL,
+    pixel_aspect_terms,
+)
 
 
 class Decision(Enum):
@@ -390,6 +409,93 @@ def ask_zoom_level(parent, items: list[str], current: int) -> tuple[str, bool]:
     dialog = zoom_level_dialog(parent, items, current)
     accepted = dialog.exec_() == QInputDialog.Accepted
     return dialog.textValue(), accepted
+
+
+#: The largest width or height the Custom pixel aspect dialog takes.
+PIXEL_ASPECT_MAX_TERM = 16
+
+
+class PixelAspectDialog(QDialog):
+    """Pixel Aspect's Custom...: "Draw each pixel [W] wide by [H] tall", with a
+    sentence saying what that shape is, or why OK is off.
+
+    Asks for the pixel's own shape rather than a game resolution and a screen
+    ratio: the presets already name the modes that matter, and a second way
+    to say the same number is one more thing to get wrong.
+    """
+
+    def __init__(self, parent, current: Fraction) -> None:
+        super().__init__(parent)
+        self.setWindowTitle("Pixel Aspect")
+        current = Fraction(current)
+        height, width = current.numerator, current.denominator
+        if max(height, width) > PIXEL_ASPECT_MAX_TERM:
+            height, width = PIXEL_ASPECT_TALL.numerator, PIXEL_ASPECT_TALL.denominator
+
+        self.width_spin = QSpinBox(self)
+        self.height_spin = QSpinBox(self)
+        for spin, value, name in (
+            (self.width_spin, width, "Pixel width"),
+            (self.height_spin, height, "Pixel height"),
+        ):
+            spin.setRange(1, PIXEL_ASPECT_MAX_TERM)
+            spin.setValue(value)
+            spin.setAccessibleName(name)
+            spin.valueChanged.connect(self._refresh)
+
+        row = QHBoxLayout()
+        lead = QLabel("Draw each pixel", self)
+        lead.setBuddy(self.width_spin)
+        row.addWidget(lead)
+        row.addWidget(self.width_spin)
+        row.addWidget(QLabel("wide by", self))
+        row.addWidget(self.height_spin)
+        row.addWidget(QLabel("tall", self))
+        row.addStretch(1)
+
+        self.sentence = QLabel(self)
+        self.buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel, self)
+        self.buttons.accepted.connect(self.accept)
+        self.buttons.rejected.connect(self.reject)
+        self.ok_button = self.buttons.button(QDialogButtonBox.Ok)
+
+        layout = QVBoxLayout(self)
+        layout.addLayout(row)
+        layout.addWidget(self.sentence)
+        layout.addWidget(self.buttons)
+        self._refresh()
+
+    def aspect(self) -> Fraction:
+        """The shape the spin boxes hold, height over width."""
+        return Fraction(self.height_spin.value(), self.width_spin.value())
+
+    def _refresh(self) -> None:
+        aspect = self.aspect()
+        if aspect == PIXEL_ASPECT_SQUARE:
+            text, usable = "Square: turn Aspect-Corrected View off instead.", False
+        elif not MIN_PIXEL_ASPECT <= aspect <= MAX_PIXEL_ASPECT:
+            text, usable = "Too far from square: 1:4 to 4:1.", False
+        else:
+            number, word = pixel_aspect_terms(aspect)
+            way = "taller than wide" if word == "tall" else "wider than tall"
+            text, usable = f"Pixels show {number} times {way}.", True
+        self.sentence.setText(text)
+        self.ok_button.setEnabled(usable)
+
+
+def pixel_aspect_dialog(parent, current: Fraction) -> PixelAspectDialog:
+    """Pixel Aspect's Custom... dialog, built but not run, prefilled from
+    `current` (from 5 by 6 when its terms are past the spin boxes' range)."""
+    return PixelAspectDialog(parent, current)
+
+
+def ask_pixel_aspect(parent, current: Fraction) -> Fraction | None:
+    """Run the Custom pixel aspect dialog: the shape on OK, `None` on Cancel.
+    The window's one patch target for this prompt."""
+    dialog = pixel_aspect_dialog(parent, current)
+    if dialog.exec_() != QDialog.Accepted:
+        return None
+    return dialog.aspect()
 
 
 def confirm_addon(parent, path) -> bool:

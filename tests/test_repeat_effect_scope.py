@@ -50,9 +50,9 @@ def _track_operation_dispatch(window, monkeypatch):
     dispatched = []
     apply = window._apply_operation
 
-    def track_apply(name, values):
+    def track_apply(name, values, **kwargs):
         dispatched.append(name)
-        return apply(name, values)
+        return apply(name, values, **kwargs)
 
     monkeypatch.setattr(window, "_apply_operation", track_apply)
     return dispatched

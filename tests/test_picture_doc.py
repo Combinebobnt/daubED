@@ -127,6 +127,29 @@ def test_round_trip_preserves_indices_and_gaps():
     assert reloaded.offsets == Point(0, 0)
 
 
+@pytest.mark.parametrize("transparent", [5, 39, None])
+def test_an_index_past_the_end_of_a_short_palette_is_written_as_a_gap(transparent):
+    """Such an index displays as transparent (the LUTs are padded to 256), so
+    the lump writes it as a post gap, the same as a transparent entry. Every
+    other pixel keeps its exact index."""
+    pixels = np.array([[1, 40, 2, 3], [45, 6, 39, 5], [7, 40, 0, 45]], dtype=np.uint8)
+    doc = Document(
+        size=SIZE,
+        kind=PixelKind.INDEX8,
+        layers=[Layer(pixels=pixels.copy(), name="Background")],
+        palette=make_palette(40, transparent=transparent),
+        save_bit_depth=8,
+    )
+
+    reloaded = reload_through_lump(doc).layers[0].pixels
+
+    gap = pixels >= 40
+    if transparent is not None:
+        gap |= pixels == transparent
+    assert np.array_equal(reloaded[gap], np.full(int(gap.sum()), DEFAULT_TRANSPARENT_INDEX))
+    assert np.array_equal(reloaded[~gap], pixels[~gap])
+
+
 def test_offsets_round_trip_through_the_picture_header():
     doc = indexed_doc(transparent=None)
     doc.offsets = Point(12, -34)

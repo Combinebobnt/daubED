@@ -292,14 +292,18 @@ def test_a_refused_replace_is_retried_where_retries_are_enabled(tmp_path, monkey
         return real(src, dst)
 
     monkeypatch.setattr(os, "replace", flaky)
+    # The timing bench reports this counter; it must count, never steer.
+    monkeypatch.setattr(atomic, "replace_retries", 0)
     path = tmp_path / "a.bin"
     atomic.write_bytes(path, b"x")
     assert path.read_bytes() == b"x"
+    assert atomic.replace_retries == 2
 
     refusals[:] = [PermissionError("held open")] * 4
     with pytest.raises(PermissionError):
         atomic.write_bytes(path, b"y")
     assert path.read_bytes() == b"x"
+    assert atomic.replace_retries == 5
     assert sorted(p.name for p in tmp_path.iterdir()) == ["a.bin"]
 
 

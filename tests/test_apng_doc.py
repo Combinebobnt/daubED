@@ -588,6 +588,29 @@ def test_an_untouched_multiframe_apng_keeps_other_ancillary_chunks_and_their_ord
         assert _chunks_of(saved)[name] == _chunks_of(original)[name]
 
 
+def test_an_untouched_multiframe_apng_keeps_a_chunk_between_plte_and_trns():
+    """The spec only orders tRNS after PLTE and before the image data, so a
+    chunk between them stays there. A multi-frame save places the palette
+    markers on its own, apart from the single-image path."""
+    rng = np.random.default_rng(76)
+    palette = bytes(rng.integers(0, 256, size=48, dtype=np.uint8))
+    original = fx.build_apng(
+        4, 4, 8, 3,
+        [
+            {"pixels": rng.integers(0, 16, size=(4, 4), dtype=np.uint8)}
+            for _ in range(2)
+        ],
+        palette=palette,
+        trns=bytes([0, 128, 255, 255]),
+        extra_chunks=(("between_plte_trns", "tEXt", b"Comment\x00between"),),
+    )
+    assert _pre_idat_order(original) == ["PLTE", "tEXt", "tRNS"]
+    doc = document_from_apng(decode_frames(original))
+    assert len(doc.layers) == 2
+
+    assert _pre_idat_order(_saved(doc)) == ["PLTE", "tEXt", "tRNS"]
+
+
 def test_a_multiframe_writeback_save_of_an_untouched_file_keeps_both_verbatim():
     """The writeback path writes `writebacks[0].palette` while `doc.palette`
     is None; comparing `doc.palette` would read it as a palette edit and drop
@@ -959,3 +982,44 @@ def test_one_frame_and_two_identical_greyscale_frames_make_the_same_decisions(ca
     assert two.ancillary == one.ancillary
     assert two_doc.warnings == one_doc.warnings
 
+
+# ----------------------------------------------------------------------
+# Chunks after the image data
+# ----------------------------------------------------------------------
+
+_TEXT = b"Comment\x00after the frames"
+
+
+def _apng_with_text_after() -> Document:
+    rng = np.random.default_rng(5)
+    data = fx.build_apng(
+        3, 2, 8, 3,
+        [{"pixels": rng.integers(0, 4, size=(2, 3), dtype=np.uint8)} for _ in range(2)],
+        palette=bytes(range(12)),
+        extra_chunks=(("after_idat", "tEXt", _TEXT),),
+    )
+    return document_from_apng(decode_frames(data))
+
+
+def _types_after_idat(data: bytes) -> list[str]:
+    types = [c.type for c in png_chunks.read_chunks(data)]
+    last = max(i for i, t in enumerate(types) if t in ("IDAT", "fdAT"))
+    return types[last + 1 :]
+
+
+def test_an_apng_saved_as_a_still_keeps_text_after_idat_and_drops_animation():
+    still = png_doc.document_to_png(_apng_with_text_after())
+    data = png_doc.encode(still)
+    types = [c.type for c in png_chunks.read_chunks(data)]
+    assert not {"acTL", "fcTL", "fdAT"} & set(types)
+    assert _types_after_idat(data) == ["tEXt", "IEND"]
+
+
+def test_an_apng_reduced_to_one_visible_layer_keeps_text_after_idat():
+    """The only path through `_without_animation_markers` that carries chunks:
+    the stripped source must keep the IDAT marker."""
+    doc = _apng_with_text_after()
+    doc.layers[1].visible = False
+    data = encode_frames(document_to_apng(doc))
+    assert _types_after_idat(data) == ["tEXt", "IEND"]
+    assert [c.data for c in png_chunks.read_chunks(data) if c.type == "tEXt"] == [_TEXT]

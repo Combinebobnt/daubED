@@ -72,7 +72,9 @@ def _strings(node: object) -> Iterator[str]:
 
 
 def test_the_tree_holds_the_workflows_and_actions_and_nothing_else():
-    assert [path.name for path in WORKFLOWS] == ["build-leg.yml", "build.yml", "test.yml"]
+    assert [path.name for path in WORKFLOWS] == [
+        "bench.yml", "build-leg.yml", "build.yml", "test.yml",
+    ]
     assert ACTIONS, "no composite action found"
     files = {path for path in GITHUB.rglob("*") if path.is_file()}
     assert files == set(WORKFLOWS + ACTIONS), "a file under .github/ that nothing here checks"

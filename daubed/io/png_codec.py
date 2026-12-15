@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import struct
 import zlib
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 
 import numpy as np
@@ -36,6 +37,41 @@ from daubed.io.png_chunks import (
 )
 
 CHANNELS_BY_COLOR_TYPE = {0: 1, 2: 3, 3: 1, 4: 2, 6: 4}
+
+#: A `chunk_order` entry marking where the image data sat. Never an ancillary
+#: name, since decode routes IDAT apart, and never the last entry.
+IDAT_MARKER = "IDAT"
+_WRITER_SLOTS = ("PLTE", "tRNS")
+
+
+def record_chunk_position(order: list[str], chunk_type: str, *, after_image: bool) -> None:
+    """Append `chunk_type` to `order`, opening the IDAT marker before the first
+    chunk read after the image data.
+
+    PLTE and tRNS read after the image data (a malformed file) are recorded
+    ahead of the marker instead: PLTE is critical and libpng refuses one after
+    IDAT, so keeping that position would write a file other programs reject.
+    """
+    if after_image and chunk_type in _WRITER_SLOTS:
+        if IDAT_MARKER in order:
+            order.insert(order.index(IDAT_MARKER), chunk_type)
+        else:
+            order.append(chunk_type)
+        return
+    if after_image and IDAT_MARKER not in order:
+        order.append(IDAT_MARKER)
+    order.append(chunk_type)
+
+
+def idat_index(order: Sequence[object]) -> int:
+    """Where the image data goes in `order`: the marker's index, else the end."""
+    return order.index(IDAT_MARKER) if IDAT_MARKER in order else len(order)
+
+
+def drop_trailing_idat_marker(order: list[str]) -> None:
+    """Remove a marker with nothing after it, which means the same as no marker."""
+    if order and order[-1] == IDAT_MARKER:
+        order.pop()
 
 # Budget for a band's input samples. Keep at least one whole row for wide images.
 _FILTER_BAND_BYTES = 128 * 1024
@@ -56,9 +92,11 @@ class PngImage:
     palette: bytes | None  # verbatim PLTE payload, ORIGINAL length
     trns: bytes | None  # verbatim tRNS payload, ORIGINAL length
     ancillary: list[Chunk]  # every non-PLTE/tRNS chunk, verbatim, original order
-    chunk_order: list[str]  # full pre-IDAT type sequence (incl. PLTE/tRNS), in
+    chunk_order: list[str]  # full non-IDAT type sequence (incl. PLTE/tRNS), in
     # original position: the "slot marker" that lets encode() reconstruct
-    # the original interleaving without guessing where PLTE/tRNS/ancillary go
+    # the original interleaving without guessing where PLTE/tRNS/ancillary go.
+    # An "IDAT" entry marks where the image data sat, present only when an
+    # ancillary chunk followed it; with none, IDAT is written after the list.
     grab: tuple[int, int] | None = None  # parsed convenience view; the source
     # of truth for re-encoding is still the verbatim grAb Chunk in ancillary
     phys: Resolution | None = None  # same arrangement as grab: a parsed view
@@ -473,7 +511,7 @@ def decode(data: bytes) -> PngImage:
             trns = chunk.data
         else:
             ancillary.append(chunk)
-        chunk_order.append(chunk.type)
+        record_chunk_position(chunk_order, chunk.type, after_image=bool(idat_parts))
 
     if color_type == 3 and palette is None:
         raise PngError("color type 3 (indexed) requires a PLTE chunk")
@@ -503,6 +541,7 @@ def decode(data: bytes) -> PngImage:
                 warnings.append(f"{PHYS_CHUNK_TYPE} chunk dropped: {exc}")
                 ancillary.remove(chunk)
                 chunk_order.remove(PHYS_CHUNK_TYPE)
+                drop_trailing_idat_marker(chunk_order)
             break
 
     return PngImage(
@@ -554,16 +593,21 @@ def encode(img: PngImage) -> bytes:
     )
     out_chunks = [Chunk("IHDR", ihdr_data)]
 
+    if img.chunk_order.count(IDAT_MARKER) > 1:
+        raise PngError("chunk order holds more than one IDAT position")
     anc_iter = iter(img.ancillary)
     for chunk_type in img.chunk_order:
         if chunk_type == "PLTE":
             out_chunks.append(Chunk("PLTE", img.palette))
         elif chunk_type == "tRNS":
             out_chunks.append(Chunk("tRNS", img.trns))
+        elif chunk_type == IDAT_MARKER:
+            out_chunks.append(Chunk("IDAT", compressed))
         else:
             out_chunks.append(next(anc_iter))
 
-    out_chunks.append(Chunk("IDAT", compressed))
+    if IDAT_MARKER not in img.chunk_order:
+        out_chunks.append(Chunk("IDAT", compressed))
     out_chunks.append(Chunk("IEND", b""))
 
     return write_chunks(out_chunks)
