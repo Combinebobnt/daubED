@@ -80,7 +80,10 @@ a = Analysis(
     # tkinter is used only by bootstrap.py's splash, which has no role in a
     # frozen build; it is also a common freeze headache and dropping it drops
     # the python3-tk dependency with it.
-    excludes=["tkinter", "pytest", "hypothesis"],
+    # On macOS, python.org's readline and curses modules link the install's
+    # own ncurses dylib, and a GUI app has no terminal for either to drive.
+    excludes=["tkinter", "pytest", "hypothesis"]
+    + (["readline", "curses", "_curses", "_curses_panel"] if MACOS else []),
 )
 # Linux leaves these for the target system to supply, which keeps the glibc
 # floor at 2.35 rather than the build host's own; Windows leaves out Qt's
