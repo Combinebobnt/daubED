@@ -128,58 +128,189 @@ def _paeth_predictor(a: np.ndarray, b: np.ndarray, c: np.ndarray) -> np.ndarray:
     return np.where((pa <= pb) & (pa <= pc), a, np.where(pb <= pc, b, c))
 
 
-def _unfilter_scanlines(raw: bytes, height: int, stride: int, bpp: int) -> bytes:
-    """Reverse PNG scanline filtering. This is the sequential half of the
-    codec: reconstructing byte i depends on already-reconstructed bytes in
-    the same or previous row, so filter types 1 (Sub)/3 (Average)/4 (Paeth)
-    keep a tight Python loop. Filter 0 (None) and 2 (Up) have no such
-    dependency and are vectorized with numpy; together those two cover the
-    large majority of real sprite scanlines.
+#: Rows per wavefront band. Scratch is (band + width) x (band + 1) x bpp
+#: bytes, about 25 MB for a 5000-wide RGBA image; 2048 rows ran 8% faster
+#: for twice that.
+_UNFILTER_BAND_ROWS = 1024
+
+#: A band takes the wavefront only when its Average/Paeth bytes reach this
+#: many per diagonal step, since each step costs a few microseconds of numpy
+#: overhead whatever its length. 64 puts the break-even near 32x32 pixels.
+_WAVEFRONT_MIN_BYTES_PER_STEP = 64
+
+
+def _unfilter_scanlines(
+    raw: bytes,
+    height: int,
+    stride: int,
+    bpp: int,
+    *,
+    band_rows: int | None = None,
+    min_bytes_per_step: int | None = None,
+) -> np.ndarray:
+    """Reverse PNG scanline filtering into a fresh (height, stride) uint8 array.
+
+    None, Sub and Up rows are one numpy call each: Sub is a running sum per
+    channel, which uint8 accumulation wraps mod 256 exactly as the filter
+    does. Average and Paeth cannot be done a row at a time, because byte x
+    needs the already-decoded byte to its left as well as the row above.
+
+    Those rows go through an anti-diagonal wavefront instead: pixel (row i,
+    column x) depends only on (i, x-1), (i-1, x) and (i-1, x-1), so every
+    pixel on the diagonal i + x = d can be decoded at once from diagonals d-1
+    and d-2. The band is copied into a skewed array whose first axis is the
+    diagonal, so each step is a few slices rather than a gather. That is
+    height + width steps per band instead of a Python step per byte.
+
+    The wavefront pays its step count whatever the filters are, so a band
+    with little Average/Paeth work (small sprites, thin strips, a lone Paeth
+    row among Sub rows) decodes row by row, with a per-byte loop for just its
+    Average/Paeth rows. `band_rows` and `min_bytes_per_step` default to the
+    module constants, read at call time.
     """
-    out = bytearray(height * stride)
-    prev = bytes(stride)
-    pos = 0
-    for r in range(height):
-        if pos + 1 + stride > len(raw):
-            raise PngError(f"pixel data truncated at scanline {r}")
-        ftype = raw[pos]
-        row = bytearray(raw[pos + 1 : pos + 1 + stride])
-        pos += 1 + stride
+    if band_rows is None:
+        band_rows = _UNFILTER_BAND_ROWS
+    if min_bytes_per_step is None:
+        min_bytes_per_step = _WAVEFRONT_MIN_BYTES_PER_STEP
+    expected = height * (stride + 1)
+    if len(raw) < expected:
+        raise PngError(
+            f"pixel data truncated at scanline {len(raw) // (stride + 1)}"
+        )
+    arr = np.frombuffer(raw, dtype=np.uint8, count=expected).reshape(
+        height, stride + 1
+    )
+    ft = arr[:, 0]
+    data = arr[:, 1:]
+    bad = np.flatnonzero(ft > 4)
+    if bad.size:
+        r = int(bad[0])
+        raise UnsupportedPngError(
+            f"unsupported filter type {int(ft[r])} at scanline {r}"
+        )
+    assert stride % bpp == 0, (stride, bpp)
+    width = stride // bpp
+    out = np.empty((height, stride), dtype=np.uint8)
 
-        if ftype == 0:
-            pass
-        elif ftype == 2:
-            cur = np.frombuffer(bytes(row), dtype=np.uint8)
-            up = np.frombuffer(prev, dtype=np.uint8)
-            row = bytearray(
-                ((cur.astype(np.uint16) + up.astype(np.uint16)) & 0xFF)
-                .astype(np.uint8)
-                .tobytes()
-            )
-        elif ftype in (1, 3, 4):
-            for i in range(stride):
-                a = row[i - bpp] if i >= bpp else 0
-                b = prev[i]
-                c = prev[i - bpp] if i >= bpp else 0
-                if ftype == 1:
-                    pred = a
-                elif ftype == 3:
-                    pred = (a + b) // 2
-                else:
-                    p = a + b - c
-                    pa = abs(p - a)
-                    pb = abs(p - b)
-                    pc = abs(p - c)
-                    pred = a if (pa <= pb and pa <= pc) else (b if pb <= pc else c)
-                row[i] = (row[i] + pred) & 0xFF
+    sequential = np.flatnonzero(ft >= 3)
+    first = int(sequential[0]) if sequential.size else height
+    last = int(sequential[-1]) + 1 if sequential.size else height
+
+    prev = np.zeros(stride, dtype=np.uint8)
+    prev = _unfilter_rows(data, ft, out, 0, first, prev, width, bpp)
+    for top in range(first, last, band_rows):
+        end = min(last, top + band_rows)
+        work = int(np.count_nonzero(ft[top:end] >= 3)) * stride
+        if work >= min_bytes_per_step * (end - top + width):
+            _unfilter_wavefront(data[top:end], ft[top:end], prev, out[top:end], width, bpp)
+            prev = out[end - 1]
         else:
-            raise UnsupportedPngError(
-                f"unsupported filter type {ftype} at scanline {r}"
-            )
+            prev = _unfilter_rows(data, ft, out, top, end, prev, width, bpp)
+    _unfilter_rows(data, ft, out, last, height, prev, width, bpp)
+    return out
 
-        out[r * stride : (r + 1) * stride] = row
-        prev = bytes(row)
-    return bytes(out)
+
+def _unfilter_rows(
+    data: np.ndarray,
+    ft: np.ndarray,
+    out: np.ndarray,
+    start: int,
+    end: int,
+    prev: np.ndarray,
+    width: int,
+    bpp: int,
+) -> np.ndarray:
+    """Decode rows start..end one at a time; returns the last decoded row."""
+    for r in range(start, end):
+        ftype = ft[r]
+        row = data[r]
+        if ftype == 0:
+            out[r] = row
+        elif ftype == 1:
+            np.cumsum(
+                row.reshape(width, bpp), axis=0, dtype=np.uint8,
+                out=out[r].reshape(width, bpp),
+            )
+        elif ftype == 2:
+            np.add(row, prev, out=out[r], dtype=np.uint8, casting="unsafe")
+        else:
+            out[r] = _unfilter_row_bytewise(row, prev, int(ftype), bpp)
+        prev = out[r]
+    return prev
+
+
+def _unfilter_row_bytewise(
+    row: np.ndarray, prev: np.ndarray, ftype: int, bpp: int
+) -> np.ndarray:
+    """One Average (3) or Paeth (4) row, byte by byte: cheaper than the
+    wavefront's fixed per-step cost when there are few such bytes."""
+    cur = bytearray(row.tobytes())
+    up = prev.tobytes()
+    for i in range(len(cur)):
+        a = cur[i - bpp] if i >= bpp else 0
+        b = up[i]
+        if ftype == 3:
+            pred = (a + b) >> 1
+        else:
+            c = up[i - bpp] if i >= bpp else 0
+            pa = abs(b - c)
+            pb = abs(a - c)
+            pc = abs(a + b - 2 * c)
+            pred = a if (pa <= pb and pa <= pc) else (b if pb <= pc else c)
+        cur[i] = (cur[i] + pred) & 0xFF
+    return np.frombuffer(bytes(cur), dtype=np.uint8)
+
+
+def _unfilter_wavefront(
+    data: np.ndarray,
+    ft: np.ndarray,
+    prev: np.ndarray,
+    out: np.ndarray,
+    width: int,
+    bpp: int,
+) -> None:
+    """Decode one band of any filters along anti-diagonals (see
+    _unfilter_scanlines). prev is the decoded row above the band."""
+    h = data.shape[0]
+    # skew[d + 1, i + 1] holds pixel (i, d - i); slot 0 holds the row above,
+    # pixel x at skew[x, 0]. Slots never written stand for x = -1 and stay 0.
+    skew = np.zeros((h + width, h + 1, bpp), dtype=np.uint8)
+    s0, s1, s2 = skew.strides
+    pixels = np.lib.stride_tricks.as_strided(
+        skew[1:, 1:], shape=(h, width, bpp), strides=(s0 + s1, s0, s2)
+    )
+    pixels[...] = data.reshape(h, width, bpp)
+    skew[:width, 0] = prev.reshape(width, bpp)
+
+    f = ft[:, None]
+    kinds = set(np.unique(ft).tolist())
+    masks = {k: f == k for k in (0, 1, 2, 3) if k in kinds}
+    zero = np.zeros((min(h, width), bpp), dtype=np.int16)
+    for d in range(h + width - 1):
+        lo = max(0, d - width + 1)
+        hi = min(h, d + 1)
+        a = skew[d, lo + 1 : hi + 1].astype(np.int16)
+        b = skew[d, lo:hi].astype(np.int16)
+        c = skew[d - 1, lo:hi].astype(np.int16) if d else zero[: hi - lo]
+        if 4 in kinds:
+            pa = np.abs(b - c)
+            pb = np.abs(a - c)
+            pc = np.abs(a + b - 2 * c)
+            pred = np.where((pa <= pb) & (pa <= pc), a, np.where(pb <= pc, b, c))
+        else:
+            pred = zero[: hi - lo]
+        if 3 in masks:
+            pred = np.where(masks[3][lo:hi], (a + b) >> 1, pred)
+        if 2 in masks:
+            pred = np.where(masks[2][lo:hi], b, pred)
+        if 1 in masks:
+            pred = np.where(masks[1][lo:hi], a, pred)
+        if 0 in masks:
+            pred = np.where(masks[0][lo:hi], 0, pred)
+        cur = skew[d + 1, lo + 1 : hi + 1]
+        np.add(cur, pred, out=cur, casting="unsafe")
+    # Through out's own (contiguous) view: reshaping the skewed view would copy.
+    out.reshape(h, width, bpp)[...] = pixels
 
 
 def _shift_cols(mat: np.ndarray, bpp: int) -> np.ndarray:
@@ -231,13 +362,12 @@ def _filter_band(
     return out
 
 
-def _unpack_bits(
-    raw: bytes, height: int, width: int, bit_depth: int, stride: int
-) -> np.ndarray:
+def _unpack_bits(arr: np.ndarray, width: int, bit_depth: int) -> np.ndarray:
     """Generic sub-byte sample unpacker for bit depths 1/2/4, covers colour
     types 0 (grayscale) and 3 (indexed), the only two the PNG spec allows
-    below 8 bits. MSB-first, matching the PNG spec's bit order."""
-    arr = np.frombuffer(raw, dtype=np.uint8).reshape(height, stride)
+    below 8 bits. MSB-first, matching the PNG spec's bit order. `arr` is the
+    unfiltered (height, stride) byte array."""
+    height = arr.shape[0]
     bits = np.unpackbits(arr, axis=1, bitorder="big")
     total_samples = bits.shape[1] // bit_depth
     bits = bits[:, : total_samples * bit_depth].reshape(
@@ -395,21 +525,17 @@ def decode_pixels(
             f"decompressed pixel data has {len(raw)} bytes, expected {expected}"
         )
 
+    # A fresh array, never a view of `raw`, so documents own writable pixels.
     unfiltered = _unfilter_scanlines(raw, height, stride, bpp)
 
     if bit_depth == 8:
-        samples = (
-            np.frombuffer(unfiltered, dtype=np.uint8)
-            .copy()
-            .reshape(height, width * channels)
-        )
         pixels = (
-            samples.reshape(height, width, channels)
+            unfiltered.reshape(height, width, channels)
             if channels > 1
-            else samples.reshape(height, width)
+            else unfiltered.reshape(height, width)
         )
     else:
-        pixels = _unpack_bits(unfiltered, height, width, bit_depth, stride)
+        pixels = _unpack_bits(unfiltered, width, bit_depth)
     return pixels
 
 

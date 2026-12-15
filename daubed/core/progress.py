@@ -35,9 +35,10 @@ applying an operation for real must never see a preview worker's token.
 from __future__ import annotations
 
 import threading
+import time
 from contextlib import contextmanager
 from contextvars import ContextVar
-from typing import Iterator, Protocol, runtime_checkable
+from typing import Callable, Iterator, Protocol, runtime_checkable
 
 
 class Cancelled(Exception):
@@ -176,6 +177,40 @@ class ProgressSpan:
         )
 
 
+class TimeLeft:
+    """Forwards every report to `progress`, adding a time-left estimate to its note.
+
+    For an operation slow enough that a bar crawling through one percent looks
+    stuck. The estimate is the time so far scaled by the work left, so it says
+    nothing until `DELAY` seconds have passed and one percent is done, when the
+    rate has settled enough to be worth reading. `clock` is injectable for tests.
+    A `Cancelled` from `progress` passes straight through.
+    """
+
+    DELAY = 5.0
+
+    def __init__(self, progress: Progress, clock: Callable[[], float] = time.monotonic) -> None:
+        self.progress = progress
+        self.clock = clock
+        self.start = clock()
+
+    def left(self, done: int, total: int) -> str:
+        """The note for `done` of `total`, or "" while it is too early to say."""
+        elapsed = self.clock() - self.start
+        if elapsed < self.DELAY or total <= 0 or done * 100 < total:
+            return ""
+        seconds = elapsed * (total - done) / done
+        if seconds < 60:
+            return "Less than a minute left"
+        return f"About {int(seconds / 60 + 0.5)} min left"
+
+    def report(self, done: int, total: int, note: str = "") -> None:
+        left = self.left(done, total)
+        if left:
+            note = f"{note}, {left.lower()}" if note else left
+        self.progress.report(done, total, note)
+
+
 __all__ = [
     "NULL_PROGRESS",
     "CancelAfter",
@@ -184,6 +219,7 @@ __all__ = [
     "Progress",
     "ProgressSpan",
     "RecordingProgress",
+    "TimeLeft",
     "cancel_scope",
     "check_cancelled",
     "current_cancel_token",

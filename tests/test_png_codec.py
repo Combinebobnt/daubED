@@ -206,9 +206,9 @@ def test_indexed_without_palette_raises():
 
 
 def test_sub_average_paeth_unfilter_matches_hand_computed_bytes():
-    """Direct check of decode's serial unfilter path against hand-computed
-    filtered bytes, independent of this codec's own encoder, unlike the
-    round-trip tests above."""
+    """Direct check of decode's unfilter against hand-computed filtered
+    bytes, independent of this codec's own encoder, unlike the round-trip
+    tests above."""
     from daubed.io.png_codec import _unfilter_scanlines
 
     orig = [5, 50, 100]  # bpp=1, single row, zero previous row
@@ -216,7 +216,8 @@ def test_sub_average_paeth_unfilter_matches_hand_computed_bytes():
 
     sub_filtered = [(5 - 0) & 0xFF, (50 - 5) & 0xFF, (100 - 50) & 0xFF]
     raw = bytes([1] + sub_filtered)
-    assert list(_unfilter_scanlines(raw, height=1, stride=3, bpp=bpp)) == orig
+    got = _unfilter_scanlines(raw, height=1, stride=3, bpp=bpp)
+    assert got.ravel().tolist() == orig
 
     avg_filtered = [
         (5 - (0 + 0) // 2) & 0xFF,
@@ -224,12 +225,170 @@ def test_sub_average_paeth_unfilter_matches_hand_computed_bytes():
         (100 - (50 + 0) // 2) & 0xFF,
     ]
     raw = bytes([3] + avg_filtered)
-    assert list(_unfilter_scanlines(raw, height=1, stride=3, bpp=bpp)) == orig
+    got = _unfilter_scanlines(raw, height=1, stride=3, bpp=bpp)
+    assert got.ravel().tolist() == orig
 
     # Paeth with an all-zero previous row: b=c=0 always, so predictor==a.
     paeth_filtered = [(5 - 0) & 0xFF, (50 - 5) & 0xFF, (100 - 50) & 0xFF]
     raw = bytes([4] + paeth_filtered)
-    assert list(_unfilter_scanlines(raw, height=1, stride=3, bpp=bpp)) == orig
+    got = _unfilter_scanlines(raw, height=1, stride=3, bpp=bpp)
+    assert got.ravel().tolist() == orig
+
+
+# The unfilter has two paths: an anti-diagonal wavefront for bands with
+# enough Average/Paeth work, and a row-at-a-time path below that.
+# min_bytes_per_step=0 forces the wavefront on every band; the default lets
+# small inputs take the row path. The decoding checks below run both.
+BOTH_PATHS = pytest.mark.parametrize(
+    "path_kw", [{"min_bytes_per_step": 0}, {}], ids=["wavefront", "default"]
+)
+
+
+def _filtered_rows(rng, height, stride, filters):
+    arr = rng.integers(0, 256, size=(height, stride + 1), dtype=np.uint8)
+    arr[:, 0] = filters
+    return arr.tobytes()
+
+
+def _assert_unfilter_matches_reference(raw, height, stride, bpp, **kw):
+    got = png_codec._unfilter_scanlines(raw, height, stride, bpp, **kw)
+    assert got.shape == (height, stride)
+    assert got.tobytes() == png_fixtures.reference_unfilter(raw, height, stride, bpp)
+
+
+@given(
+    bpp=st.sampled_from([1, 2, 3, 4, 6, 8]),
+    width=st.integers(min_value=1, max_value=40),
+    height=st.integers(min_value=1, max_value=40),
+    band_rows=st.integers(min_value=1, max_value=8),
+    min_bytes_per_step=st.sampled_from([4, 16, None]),
+    seed=st.integers(min_value=0, max_value=2**31 - 1),
+)
+@settings(max_examples=150, deadline=None)
+def test_unfilter_matches_the_slow_reference_on_random_rows(
+    bpp, width, height, band_rows, min_bytes_per_step, seed
+):
+    """Once all wavefront, then at a threshold that at 4 or 16 puts wavefront
+    and row-path bands side by side in one image (the shipped default cannot
+    at these sizes)."""
+    rng = np.random.default_rng(seed)
+    stride = width * bpp
+    raw = _filtered_rows(rng, height, stride, rng.integers(0, 5, size=height))
+    _assert_unfilter_matches_reference(
+        raw, height, stride, bpp, band_rows=band_rows, min_bytes_per_step=0
+    )
+    _assert_unfilter_matches_reference(
+        raw, height, stride, bpp,
+        band_rows=band_rows, min_bytes_per_step=min_bytes_per_step,
+    )
+
+
+def test_unfilter_across_the_shipped_band_seam_matches_the_reference():
+    """1100 Paeth rows span two shipped-size bands, so the second band is
+    seeded from the first one's last row. 40 px RGBA is past the default
+    threshold, so the default run takes the wavefront for both bands too."""
+    height, stride, bpp = 1100, 40 * 4, 4
+    band = png_codec._UNFILTER_BAND_ROWS
+    assert band < height
+    # Both bands clear the shipped threshold, so the default run is a wavefront run too.
+    for rows in (band, height - band):
+        assert rows * stride >= png_codec._WAVEFRONT_MIN_BYTES_PER_STEP * (rows + 40)
+    raw = _filtered_rows(np.random.default_rng(560), height, stride, 4)
+    _assert_unfilter_matches_reference(raw, height, stride, bpp)
+    _assert_unfilter_matches_reference(raw, height, stride, bpp, min_bytes_per_step=0)
+
+
+def _mixed_filters(height, sequential_rows):
+    """Sub and Up rows everywhere except Average/Paeth at `sequential_rows`."""
+    filters = np.array([1, 2] * height, dtype=np.uint8)[:height]
+    for r in sequential_rows:
+        filters[r] = 3 + r % 2
+    return filters
+
+
+@BOTH_PATHS
+@pytest.mark.parametrize(
+    "case",
+    [
+        # Average/Paeth at the very top and bottom: the span is the whole image.
+        dict(height=12, width=9, bpp=3, rows=[0, 11]),
+        # Nonzero Sub/Up rows before the span seed its first band.
+        dict(height=12, width=9, bpp=4, rows=[5, 6, 7]),
+        # band_rows=2 cuts the span 2..8 so that rows 6..7 hold no Average/Paeth row.
+        dict(height=10, width=7, bpp=2, rows=[2, 5, 8], band_rows=2),
+        dict(height=9, width=1, bpp=4, rows=[1, 4, 8]),
+        dict(height=1, width=13, bpp=3, rows=[0]),
+        dict(height=1, width=5000, bpp=1, rows=[0]),
+        dict(height=5000, width=2, bpp=4, rows=[1, 2500, 4998]),
+    ],
+    ids=["span-edges", "seed-row", "band-without-sequential", "width-1", "height-1",
+         "strip-1x5000", "strip-5000x2"],
+)
+def test_unfilter_edge_shapes_match_the_reference(case, path_kw):
+    height, width, bpp = case["height"], case["width"], case["bpp"]
+    stride = width * bpp
+    raw = _filtered_rows(
+        np.random.default_rng(height * 31 + width),
+        height, stride, _mixed_filters(height, case["rows"]),
+    )
+    kw = dict(path_kw)
+    if "band_rows" in case:
+        kw["band_rows"] = case["band_rows"]
+    _assert_unfilter_matches_reference(raw, height, stride, bpp, **kw)
+
+
+@BOTH_PATHS
+@pytest.mark.parametrize(
+    "above, filtered, expected",
+    [
+        # Second pixel sees a=0, b=3, c=1: pa=2, pb=pc=1, so the b-before-c
+        # tie predicts b=3, and 3 + 7 = 10.
+        ([1, 3], [255, 7], [0, 10]),
+        # Second pixel sees a=0, b=15, c=10: pa=pc=5, pb=10, so the
+        # a-before-c tie predicts a=0, and 0 + 7 = 7.
+        ([10, 15], [246, 7], [0, 7]),
+    ],
+    ids=["b-beats-c", "a-beats-c"],
+)
+def test_paeth_ties_break_a_then_b_then_c(above, filtered, expected, path_kw):
+    """In each case the first pixel decodes to 0 so that it is the second
+    pixel's a. Only a tie between candidates of different value can show in
+    the output, which these two are."""
+    raw = bytes([0, *above, 4, *filtered])
+    got = png_codec._unfilter_scanlines(raw, height=2, stride=2, bpp=1, **path_kw)
+    assert got.tolist() == [above, expected]
+
+
+def test_unfilter_names_the_first_bad_filter_byte_and_its_scanline():
+    filters = np.zeros(10, dtype=np.uint8)
+    filters[7] = 5
+    filters[9] = 6
+    raw = _filtered_rows(np.random.default_rng(0), 10, 4, filters)
+    with pytest.raises(png_chunks.UnsupportedPngError, match="filter type 5 at scanline 7"):
+        png_codec._unfilter_scanlines(raw, 10, 4, 1)
+
+
+def test_unfilter_reports_truncated_pixel_data():
+    with pytest.raises(png_chunks.PngError, match="truncated at scanline 1"):
+        png_codec._unfilter_scanlines(bytes(7), 2, 4, 1)
+
+
+@pytest.mark.parametrize("filters", [0, [0, 1, 2, 3, 4, 4, 3]], ids=["all-none", "mixed"])
+def test_decoded_pixels_are_writable(filters):
+    """The unfilter result becomes the document's pixels, so it must be an
+    owned, writable array even when every row is None and the data needed no
+    arithmetic at all."""
+    height, width = 7, 5
+    raw = _filtered_rows(np.random.default_rng(1), height, width * 4, filters)
+    data = (
+        png_fixtures.PNG_SIGNATURE
+        + png_fixtures.raw_chunk("IHDR", png_fixtures.build_ihdr(width, height, 8, 6))
+        + png_fixtures.raw_chunk("IDAT", zlib.compress(raw))
+        + png_fixtures.raw_chunk("IEND", b"")
+    )
+    pixels = png_codec.decode(data).pixels
+    assert pixels.flags.writeable
+    pixels[0, 0, 0] ^= 0xFF
 
 
 def test_interlaced_input_falls_back_to_pillow_and_is_flagged_normalized():

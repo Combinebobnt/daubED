@@ -18,6 +18,8 @@ import pytest
 import daubed.core.inpaint as inpaint_module
 from daubed.core.inpaint import NoSourcePatch, indexed_scoring, inpaint
 from daubed.core.palette import Palette
+from tests.inpaint_fixtures import CENTRE
+from tests.inpaint_fixtures import fill_fixture as _fixture
 from tests.inpaint_reference import exhaustive_best_candidate
 
 SHIPPED = inpaint_module._best_candidate
@@ -32,7 +34,8 @@ def _fill(monkeypatch, scan, pixels, hole, source, **kwargs):
     if scoring is not None:
         scoring = scoring.copy()
     try:
-        inpaint(work, hole, source, scoring=scoring, **kwargs)
+        # A band fill would otherwise take the matrix scan and never reach `scan`.
+        inpaint(work, hole, source, scoring=scoring, matrix_bytes=0, **kwargs)
     except NoSourcePatch as refusal:
         return work, str(refusal)
     return work, None
@@ -125,6 +128,26 @@ def test_the_pruned_scan_equals_the_exhaustive_one_over_the_fixture_grid(monkeyp
             **kwargs,
         ):
             failures.append(case)
+    assert not failures, failures
+
+
+@pytest.mark.parametrize("radius", [12, 30])
+def test_a_windowed_scan_equals_the_exhaustive_one_at_every_patch_size(monkeypatch, radius):
+    """Whole layer's search: patch sizes up to 15 and a one-channel image on top
+    of the grid above. Radius 12 clips every window inside the canvas and may
+    run out part way, which compares what was written before the refusal."""
+    failures = []
+    for kind, order, variation, patch in itertools.product(
+        ("rgba", "indexed", "one channel"), ("inwards", "outwards", "random"), (0, 30),
+        (3, 7, 9, 15),
+    ):
+        pixels, hole, extra = _fixture(kind, variation + patch, CENTRE)
+        if not _same(
+            monkeypatch, pixels, hole, ~hole, may_refuse=radius == 12, patch_size=patch,
+            variation=variation, order=order, seed=4, search_radius=radius, chunk_rows=37,
+            **extra,
+        ):
+            failures.append((kind, order, variation, patch))
     assert not failures, failures
 
 

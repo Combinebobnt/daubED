@@ -17,7 +17,6 @@ from pathlib import Path
 
 import numpy as np
 import pytest
-from numpy.lib.stride_tricks import sliding_window_view
 
 from daubed.core.geometry import Rect
 from daubed.core.inpaint import (
@@ -415,12 +414,11 @@ def test_both_candidate_passes_poll_between_their_chunks(chunk_rows):
     half = DEFAULT_PATCH_SIZE // 2
     h, w = hole.shape
     valid = erode_mask_square(~hole, half)[half : h - half, half : w - half]
-    view = sliding_window_view(pixels, (DEFAULT_PATCH_SIZE, DEFAULT_PATCH_SIZE), axis=(0, 1))
     target = _Target(pixels, hole, 9, 15, half)
     polls = []
     bounds = (0, valid.shape[0], 0, valid.shape[1])
     _best_candidate(
-        view, valid, target, None, chunk_rows, valid_bounds=bounds, poll=lambda: polls.append(1)
+        pixels, valid, target, None, chunk_rows, valid_bounds=bounds, poll=lambda: polls.append(1)
     )
     seeds = np.flatnonzero(valid)[::SEED_STRIDE].size
     seed_chunks = -(-seeds // chunk_rows)

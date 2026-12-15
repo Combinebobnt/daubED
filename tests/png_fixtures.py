@@ -4,8 +4,9 @@ Not a test module itself. build_png() constructs PNG bytes directly from
 struct/zlib, independent of daubed.io.png_codec's own encoder, so
 test_png_codec.py's decode() tests aren't purely tautological (decode tested
 only against our own encode() output). It intentionally supports only filter
-types None (0) and Up (2); Sub/Average/Paeth fidelity is checked directly
-against _unfilter_scanlines in test_png_codec.py instead.
+types None (0) and Up (2); Sub/Average/Paeth fidelity is checked by
+test_png_codec.py, which diffs the codec's vectorized _unfilter_scanlines
+against reference_unfilter below.
 """
 
 from __future__ import annotations
@@ -213,3 +214,39 @@ def build_interlaced(
         raw_chunk("IEND", b""),
     ]
     return b"".join(parts)
+
+
+def reference_unfilter(raw: bytes, height: int, stride: int, bpp: int) -> bytes:
+    """The slow, obviously correct PNG unfilter, one byte at a time, straight
+    from the spec. It is the permanent oracle the codec's vectorized
+    unfiltering is diffed against: do not optimise it, and do not share code
+    with the codec, or the comparison proves only that the codec agrees with
+    itself. Truncation and bad filter bytes are the codec's own tests' job."""
+    out = bytearray()
+    prev = bytes(stride)
+    for r in range(height):
+        pos = r * (stride + 1)
+        ftype = raw[pos]
+        row = bytearray(raw[pos + 1 : pos + 1 + stride])
+        for i in range(stride):
+            a = row[i - bpp] if i >= bpp else 0
+            b = prev[i]
+            c = prev[i - bpp] if i >= bpp else 0
+            if ftype == 0:
+                pred = 0
+            elif ftype == 1:
+                pred = a
+            elif ftype == 2:
+                pred = b
+            elif ftype == 3:
+                pred = (a + b) // 2
+            else:
+                p = a + b - c
+                pa = abs(p - a)
+                pb = abs(p - b)
+                pc = abs(p - c)
+                pred = a if (pa <= pb and pa <= pc) else (b if pb <= pc else c)
+            row[i] = (row[i] + pred) & 0xFF
+        out += row
+        prev = bytes(row)
+    return bytes(out)

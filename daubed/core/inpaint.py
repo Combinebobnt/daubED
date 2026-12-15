@@ -39,9 +39,10 @@ seed even at variation 0.
 **Candidate scoring is chunked, and that is a memory bound, not a speed trick.**
 Scoring a whole search window in one expression materialises an array of
 candidates x `P x P` x channels: measured on RGBA at the largest search radius,
-that peaked near 1 GB with `P = 7` and 4.5 GB with `P = 15`. The scan instead
-takes a bounded number of candidates at a time and carries a running
-first-occurrence minimum across chunks.
+that peaked near 1 GB with `P = 7` and 4.5 GB with `P = 15`. The pruned scan
+instead takes a bounded number of candidates at a time and carries a running
+first-occurrence minimum across chunks. A band fill's matrix scan (below) does
+materialise every candidate, once per run, and `MATRIX_BYTES` is its bound.
 
 **The scan is pruned, and the result is the same as scoring everything.** Each
 chunk scores every candidate on a sparse subset of the target's known pixels
@@ -52,12 +53,37 @@ score, so it is never below the threshold of the true best; a partial SSD never
 exceeds the full one, so nothing pruned could have been the pick or in the
 near-best set, and pruning on strictly greater keeps ties. The first bound comes from a full score
 of a strided sample of the window's valid candidates; the pick still comes from
-the raster-order scan. Measured about 5x faster on a default 64x64 fill in a
-512x512 layer, with about 5% of candidates surviving to the full score.
+the raster-order scan. Pruning discards less than it looks like it should: of
+the candidates of a default band fill, 22% survived the first stage on a 64x64
+hole in a 512x512 noisy gradient, and around a 300x300 hole in 5000x5000, 56%
+on that gradient, 46% posterised and all of them on a flat colour, where
+every candidate ties. So the first stage is made cheap rather than relied on:
+for each subset position it reads one slice of the image covering every
+window position of the chunk's rows, valid or not, and only the survivors'
+remaining positions are gathered. Measured about 3x faster than a gather for
+both stages on a 64x64 hole in 2048x2048 at search radius 64 and 256.
 
-**No edge policy.** Candidates come from `sliding_window_view`, so they lie
-inside the canvas by construction, and a target window that overhangs the canvas
-is clipped: positions past the edge are neither scored nor written. Every edge
+**A band fill scores every candidate with two matrix products instead.** With
+`search_radius` None the candidates never change during a run (filled pixels
+never become source), so their patches are gathered once into an `(N, P*P*S)`
+float32 matrix `C`, with `C*C` beside it. For a target with known-pixel mask
+`m` and values `t`, each candidate's SSD is `(C*C) @ m - 2 C @ (t*m) +
+sum(t*t*m)`: no pruning and no access to the image, and the matrix products
+spread over numpy's BLAS threads. It is exact: every term is a non-negative
+integer, and a product covers at most `MATRIX_GROUP` (256) columns, so every
+partial sum stays under 2^24 (256 x 255^2 = 16,646,400) and float32 holds it
+exactly in any summation order; wider patches add their column groups in
+int64. The pick is `argmin` over rows in raster order, or the seeded pick
+among the same near-best set, so the result is byte-identical to the scan's.
+Measured on a 300x300 hole in a 5000x5000 image at the default band, about
+11x faster at four BLAS threads and 5x at one. The two matrices are capped at
+`MATRIX_BYTES`; a fill with more candidates than that (a very wide band, or a
+large patch) runs the pruned scan.
+
+**No edge policy.** Candidates are top-left positions on the grid of patches
+that fit the canvas, so they lie inside it by construction, and a target window
+that overhangs the canvas is clipped: positions past the edge are neither
+scored nor written. Every edge
 policy would be wrong as source content (a clamped edge repeats a pixel, a
 transparent pad invents a hole), so there is none to import.
 
@@ -66,7 +92,10 @@ as does `check_cancelled` when a preview's result has gone stale, and this
 module lets either unwind: `pixels` is the caller's working copy and is left
 part-filled, which the caller discards. Both are consulted once per fill step
 and again between the chunks of a long candidate search, which repeats the
-step's `done` count rather than advancing it.
+step's `done` count rather than advancing it; `check_cancelled` also runs
+between the per-offset gathers that build a band fill's candidate matrix. The
+build does not report, so a Cancel pressed during it lands at the first step,
+under a second later at the budget's limit.
 """
 
 from __future__ import annotations
@@ -74,7 +103,6 @@ from __future__ import annotations
 from typing import Callable
 
 import numpy as np
-from numpy.lib.stride_tricks import sliding_window_view
 
 from daubed.core.palette import Palette
 from daubed.core.progress import NULL_PROGRESS, Progress, check_cancelled
@@ -101,6 +129,19 @@ PRUNE_STRIDE = 8
 #: Every Nth valid candidate of the search window, in raster order, is scored
 #: in full before the scan, so the first chunk already has a bound to prune on.
 SEED_STRIDE = 16
+
+#: Bytes a band fill's two candidate matrices may take; a fill over it runs the
+#: pruned scan instead. At patch 7 on RGBA that is about 340,000 candidates.
+MATRIX_BYTES = 512 << 20
+
+#: Columns per matrix product: 256 x 255^2 is under 2^24, so every float32
+#: partial sum of one product is an exact integer in any summation order.
+MATRIX_GROUP = 256
+
+#: A band fill builds the matrix only for a hole of at least this many patch
+#: areas: a few-step fill of a small scratch under a wide band scans faster
+#: than it builds (6x6 under a 240-pixel band measured 0.3 s against 0.12 s).
+MATRIX_MIN_PATCHES = 2
 
 ORDERS = ("inwards", "outwards", "random")
 AXES = (None, "x", "y")
@@ -150,6 +191,7 @@ def inpaint(
     sample: np.ndarray | None = None,
     order: str = "inwards",
     axis: str | None = None,
+    matrix_bytes: int = MATRIX_BYTES,
 ) -> int:
     """Fill every `hole` pixel of `pixels` in place; return how many were filled.
 
@@ -166,7 +208,9 @@ def inpaint(
     filled pixel scores as what was copied into it.
 
     `chunk_rows` is how many candidates are scored per pass, derived from
-    `CHUNK_ELEMENTS` when None.
+    `CHUNK_ELEMENTS` when None. It applies to the pruned scan only: a fill with
+    `search_radius` None whose candidate matrices fit `matrix_bytes` scores
+    every candidate in one bounded call per step instead (module docstring).
 
     `variation` is a percentage: above 0, each step copies a candidate chosen
     by `seed` from all of those scoring within that much of the best, rather
@@ -187,6 +231,8 @@ def inpaint(
         raise ValueError(f"axis must be one of {AXES}, got {axis!r}")
     if not VARIATION_RANGE[0] <= variation <= VARIATION_RANGE[1]:
         raise ValueError(f"variation must be in {VARIATION_RANGE}, got {variation}")
+    if matrix_bytes < 0:
+        raise ValueError(f"matrix_bytes must be at least 0, got {matrix_bytes}")
     if scoring is None:
         scoring = pixels
     if chunk_rows is None:
@@ -206,7 +252,6 @@ def inpaint(
     valid = source_candidates(hole, source, sample, patch_size)
     if not valid.any():
         raise NoSourcePatch("no patch lies wholly inside the source region")
-    view = sliding_window_view(scoring, (patch_size, patch_size), axis=(0, 1))
     valid_rows = np.flatnonzero(valid.any(axis=1))
     valid_cols = np.flatnonzero(valid.any(axis=0))
     valid_bounds = (
@@ -215,6 +260,11 @@ def inpaint(
         int(valid_cols[0]),
         int(valid_cols[-1]) + 1,
     )
+    matrix = None
+    if search_radius is None and total >= MATRIX_MIN_PATCHES * patch_size * patch_size:
+        count = int(np.count_nonzero(valid))
+        if _CandidateMatrix.nbytes(count, patch_size, scoring.shape[2]) <= matrix_bytes:
+            matrix = _CandidateMatrix(scoring, valid, patch_size)
 
     ys, xs = np.nonzero(hole)
     bbox = [int(ys.min()), int(ys.max()) + 1, int(xs.min()), int(xs.max()) + 1]
@@ -232,9 +282,13 @@ def inpaint(
         check_cancelled()
         cy, cx = _pick_front_pixel(hole, bbox, half, fill_order)
         target = _Target(scoring, hole, cy, cx, half)
-        by, bx = _best_candidate(
-            view, valid, target, search_radius, chunk_rows, variation, rng, valid_bounds, poll
-        )
+        if matrix is not None:
+            by, bx = matrix.best(target, variation, rng)
+        else:
+            by, bx = _best_candidate(
+                scoring, valid, target, search_radius, chunk_rows, variation, rng, valid_bounds,
+                poll,
+            )
         fy, fx = target.fill_offsets
         dest_y, dest_x = target.rows[fy], target.cols[fx]
         pixels[dest_y, dest_x] = pixels[by + fy, bx + fx]
@@ -405,21 +459,90 @@ class _Target:
         self.known_offsets = np.nonzero(inside & ~window_hole)
         self.fill_offsets = np.nonzero(inside & window_hole)
         ky, kx = self.known_offsets
-        # (S, k): channel-major to match the candidate view's (S, P, P) layout.
+        # (S, k); the scans take it transposed, one row per known position.
         self.known_values = scoring[self.rows[ky], self.cols[kx]].T.astype(np.int32)
         self.cy, self.cx, self.half = cy, cx, half
 
 
-def _ssd(view, ys, xs, ky, kx, ref) -> np.ndarray:
-    """Exact int64 SSD of each candidate (ys[i], xs[i]) over positions (ky, kx); `ref` is (k, S)."""
-    block = view[ys[:, None], xs[:, None], :, ky, kx].astype(np.int32)
+class _CandidateMatrix:
+    """Every candidate patch of a band fill, one float32 row each, scored
+    against a target by matrix-vector products (module docstring)."""
+
+    @staticmethod
+    def nbytes(count: int, patch_size: int, channels: int) -> int:
+        """What the two matrices for `count` candidates take."""
+        return 2 * count * patch_size * patch_size * channels * 4
+
+    def __init__(self, scoring: np.ndarray, valid: np.ndarray, patch_size: int):
+        # Raster order, so `argmin` keeps the first of a tie as the scan does.
+        ys, xs = np.nonzero(valid)
+        self.shape = (patch_size, patch_size, scoring.shape[2])
+        values = np.empty((ys.size, *self.shape), dtype=np.float32)
+        for oy in range(patch_size):
+            for ox in range(patch_size):
+                # The one long stretch before the first step on a large band.
+                check_cancelled()
+                values[:, oy, ox] = scoring[ys + oy, xs + ox]
+        self.ys, self.xs = ys, xs
+        self.values = values.reshape(ys.size, -1)
+        self.squares = self.values * self.values
+
+    def best(
+        self, target: _Target, variation: int, rng: np.random.Generator | None
+    ) -> tuple[int, int]:
+        """What `_best_candidate` picks for a band fill, from the same exact scores."""
+        ky, kx = target.known_offsets
+        mask = np.zeros(self.shape, dtype=np.float32)
+        mask[ky, kx] = 1.0
+        want = np.zeros(self.shape, dtype=np.float32)
+        want[ky, kx] = target.known_values.T
+        mask, want = mask.reshape(-1), want.reshape(-1)
+        # sum((c - t)^2) over known = sum(c^2 m) - 2 sum(c t m) + sum(t^2 m).
+        known = target.known_values.astype(np.int64)
+        scores = np.full(self.ys.size, int((known * known).sum()), dtype=np.int64)
+        for g0 in range(0, mask.size, MATRIX_GROUP):
+            part = slice(g0, g0 + MATRIX_GROUP)
+            if not mask[part].any():
+                continue
+            scores += (self.squares[:, part] @ mask[part]).astype(np.int64)
+            scores -= 2 * (self.values[:, part] @ want[part]).astype(np.int64)
+        index = int(np.argmin(scores))
+        if rng is None:
+            return int(self.ys[index]), int(self.xs[index])
+        best = int(scores[index])
+        # The scan's near-best set, in the same raster order, so the seed picks the same patch.
+        near = np.flatnonzero(scores <= best + best * variation // 100)
+        pick = int(near[rng.integers(near.size)])
+        return int(self.ys[pick]), int(self.xs[pick])
+
+
+def _ssd(scoring, ys, xs, ky, kx, ref) -> np.ndarray:
+    """Exact int64 SSD of each candidate (ys[i], xs[i]) over positions (ky, kx); `ref` is (k, S).
+
+    One gather through the flattened image: a fancy index through a sliding
+    window view takes four index arrays and measured several times slower."""
+    width = scoring.shape[1]
+    index = (ys[:, None] + ky[None, :]) * width + (xs[:, None] + kx[None, :])
+    block = scoring.reshape(-1, scoring.shape[2]).take(index, axis=0).astype(np.int32)
     block -= ref
-    np.multiply(block, block, out=block)
-    return block.sum(axis=(1, 2), dtype=np.int64)
+    # int32 holds it for every caller's scoring (at most RGBA): 15 x 15 x 4 x 255^2 < 2^26.
+    return np.einsum("ijk,ijk->i", block, block).astype(np.int64)
+
+
+def _head_scores(scoring, r0, r1, x0, x1, ky, kx, ref) -> np.ndarray:
+    """Partial SSD over positions (ky, kx) of every candidate in rows r0..r1,
+    columns x0..x1, one slice of the image per position rather than a gather."""
+    scores = np.zeros((r1 - r0, x1 - x0), dtype=np.int32)
+    for j in range(ky.size):
+        block = scoring[r0 + ky[j] : r1 + ky[j], x0 + kx[j] : x1 + kx[j]].astype(np.int32)
+        block -= ref[j]
+        # einsum over the channel axis measured twice as fast as a `sum`.
+        scores += np.einsum("ijk,ijk->ij", block, block)
+    return scores
 
 
 def _best_candidate(
-    view: np.ndarray,
+    scoring: np.ndarray,
     valid: np.ndarray,
     target: _Target,
     radius: int | None,
@@ -436,10 +559,15 @@ def _best_candidate(
 
     Pruned, with the same result as scoring everything (module docstring).
 
+    The windowed scan, and a band fill over `inpaint`'s `matrix_bytes` or on
+    a small hole; any other band fill takes `_CandidateMatrix.best`, which has
+    no chunks and no `poll`.
+
     `poll` is called before every chunk but the first of the seeding pass and
     the first of the scan, and may raise `Cancelled`: one unpruned search at a
     radius near 500 on a 1024x1024 layer measured up to 0.8 s at patch size 7
-    and 1.9 s at 15, too long a wait for a Cancel. A search that is one chunk
+    and 1.9 s at 15 before the first stage read by slices (about 3x faster
+    since), too long a wait for a Cancel. A search that is one chunk
     of each never calls it, so a small fill reports exactly once per step."""
     grid_h, grid_w = valid.shape
     if radius is None:
@@ -471,7 +599,7 @@ def _best_candidate(
         if poll is not None and s0:
             poll()
         sy, sx = np.divmod(seeds[s0 : s0 + chunk_rows], x1 - x0)
-        low = limit_of(int(_ssd(view, sy + y0, sx + x0, ky, kx, ref).min()))
+        low = limit_of(int(_ssd(scoring, sy + y0, sx + x0, ky, kx, ref).min()))
         bound = low if bound is None else min(bound, low)
 
     rows_per_chunk = max(1, chunk_rows // (x1 - x0))
@@ -486,17 +614,18 @@ def _best_candidate(
         ok = window[r0 - y0 : r1 - y0]
         if not ok.any():
             continue
-        found_y, found_x = np.nonzero(ok)
-        found_y += r0
-        found_x += x0
-        scores = _ssd(view, found_y, found_x, *first)
+        # Every window position of these rows, valid or not; only valid ones go on.
+        partial = _head_scores(scoring, r0, r1, x0, x1, *first)
         if bound is not None:
             # A partial sum is a lower bound on the full one; an equal one may still tie.
-            survive = np.flatnonzero(scores <= bound)
-            found_y, found_x, scores = found_y[survive], found_x[survive], scores[survive]
-            if scores.size == 0:
-                continue
-        scores += _ssd(view, found_y, found_x, *rest)
+            ok = ok & (partial <= bound)
+        found_y, found_x = np.nonzero(ok)
+        if found_y.size == 0:
+            continue
+        scores = partial[found_y, found_x].astype(np.int64)
+        found_y += r0
+        found_x += x0
+        scores += _ssd(scoring, found_y, found_x, *rest)
         if rng is not None:
             kept.append((scores, found_y.astype(np.int32), found_x.astype(np.int32)))
         index = int(np.argmin(scores))
@@ -529,6 +658,7 @@ __all__ = [
     "DEFAULT_SEARCH_RADIUS",
     "DEFAULT_SEED",
     "DEFAULT_VARIATION",
+    "MATRIX_BYTES",
     "PATCH_SIZE_RANGE",
     "SEARCH_RADIUS_RANGE",
     "SEED_RANGE",

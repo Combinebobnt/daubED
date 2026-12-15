@@ -16,6 +16,7 @@ from daubed.core.progress import (
     Cancelled,
     Progress,
     RecordingProgress,
+    TimeLeft,
 )
 from tests.ops_fixtures import RowFillOperation, rgba_doc
 
@@ -83,3 +84,67 @@ def test_a_cancelled_run_leaves_the_layer_untouched_and_records_nothing():
         RowFillOperation().apply(doc, {}, CancelAfter(3))
     assert np.array_equal(doc.layers[0].pixels, before)
     assert doc.history.undo_items() == ()
+
+
+# ---------------------------------------------------------------------------
+# TimeLeft
+
+
+class _Clock:
+    def __init__(self) -> None:
+        self.now = 100.0
+
+    def __call__(self) -> float:
+        return self.now
+
+
+def _time_left():
+    clock = _Clock()
+    recording = RecordingProgress()
+    return TimeLeft(recording, clock), recording, clock
+
+
+def test_time_left_says_nothing_before_its_delay_or_one_percent():
+    progress, recording, clock = _time_left()
+    clock.now += TimeLeft.DELAY - 0.1
+    progress.report(50, 100)
+    clock.now += 0.1
+    progress.report(0, 1000)
+    progress.report(9, 1000)
+    assert [call[2] for call in recording.calls] == ["", "", ""]
+    progress.report(10, 1000)
+    assert recording.calls[-1][2] != ""
+
+
+@pytest.mark.parametrize(
+    ("elapsed", "done", "note"),
+    [
+        (10.0, 1, "About 17 min left"),  # 990 s left, 16.5 min rounds up
+        (60.0, 50, "About 1 min left"),  # 60 s
+        (60.0, 51, "Less than a minute left"),  # 57.6 s
+        (89.0, 50, "About 1 min left"),  # 89 s rounds down
+        (90.0, 50, "About 2 min left"),  # 90 s rounds up
+        (30.0, 100, "Less than a minute left"),  # finished
+    ],
+)
+def test_time_left_scales_the_time_so_far_by_the_work_left(elapsed, done, note):
+    progress, recording, clock = _time_left()
+    clock.now += elapsed
+    progress.report(done, 100)
+    assert recording.calls == [(done, 100, note)]
+
+
+def test_time_left_keeps_the_callers_note_and_counts():
+    progress, recording, clock = _time_left()
+    progress.report(3, 7, "Layer 1")
+    clock.now += 600.0
+    progress.report(1, 2, "Layer 1")
+    assert recording.calls == [(3, 7, "Layer 1"), (1, 2, "Layer 1, about 10 min left")]
+
+
+def test_time_left_lets_a_cancel_through():
+    progress = TimeLeft(CancelAfter(2), _Clock())
+    progress.report(1, 4)
+    with pytest.raises(Cancelled):
+        progress.report(2, 4)
+    assert isinstance(progress, Progress)

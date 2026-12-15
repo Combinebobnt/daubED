@@ -77,6 +77,7 @@ CELLS: tuple[tuple[str, str], ...] = (
     ("compute", "inpaint_core"),
     ("compute", "smart_fill_defaults"),
     ("compute", "smart_fill_area16"),
+    ("compute", "smart_fill_large"),
     ("compute", "blur"),
     ("compute", "sharpen"),
     ("compute", "invert"),
@@ -93,6 +94,7 @@ CELLS: tuple[tuple[str, str], ...] = (
     ("io", "png_load_filter_paeth"),
     ("io", "png_save_large"),
     ("io", "png_load_large"),
+    ("io", "png_load_huge"),
     ("io", "atomic_writes"),
     ("window", "window_blur"),
     ("window", "window_blur_undo"),
@@ -472,11 +474,68 @@ def _compute(report: _Report, sizes, quick: bool, repeats: int) -> None:
                     "QImage.scaled, smooth, whole composite to 900x900",
                 )
 
+    _smart_fill_large(report, fill, quick)
+
     report.current = "alloc_64mib"
     report.add(
         "alloc_64mib",
         _time(lambda: np.ones(64 * 1024 * 1024, dtype=np.uint8), repeats),
         "numpy.ones, a fresh 64 MiB array; compare its ratio with clone_content's",
+    )
+
+
+class _CutAt:
+    """A progress that raises `Cancelled` once `fraction` of the total is done,
+    noting when the first step landed and how far the cut got."""
+
+    def __init__(self, fraction: float) -> None:
+        self.fraction = fraction
+        self.first: tuple[float, int] | None = None
+        self.cut: tuple[float, int] | None = None
+
+    def report(self, done: int, total: int, note: str = "") -> None:
+        from daubed.core.progress import Cancelled
+
+        now = time.perf_counter()
+        if self.first is None and done:
+            self.first = (now, done)
+        if done >= total * self.fraction:
+            self.cut = (now, done)
+            raise Cancelled
+
+
+def _smart_fill_large(report: _Report, fill, quick: bool) -> None:
+    """One size only: a large hole in a large image, the case a user felt.
+
+    The fill is cut at 5% so the slow scans stay inside the per-cell deadline;
+    the whole fill is projected from it as the time to the first step plus the
+    rest at the cut's pixels-per-second, so one-off setup is not scaled up."""
+    from daubed.core.geometry import Rect
+    from daubed.core.progress import Cancelled
+    from daubed.core.selection import Selection
+
+    size, side = (QUICK_SIZE, 48) if quick else (5000, 300)
+    report.current = "smart_fill_large"
+    doc = _document(size, quick, selected=False)
+    doc.selection = Selection.from_rect(
+        Rect(size // 2 - side // 2, size // 2 - side // 2, side, side)
+    )
+    progress = _CutAt(0.05)
+    start = time.perf_counter()
+    try:
+        fill.apply(doc, _fill_values(fill, False), progress)
+    except Cancelled:
+        pass
+    if progress.first is None or progress.cut is None or progress.cut[1] <= progress.first[1]:
+        report.skip("smart_fill_large", "skipped: the fill never reached its 5% cut")
+        return
+    (t_first, d_first), (t_cut, d_cut) = progress.first, progress.cut
+    total = side * side
+    projected = (t_first - start) + (t_cut - t_first) * (total - d_first) / (d_cut - d_first)
+    report.add(
+        "smart_fill_large", [projected * 1000.0],
+        f"SmartFillOperation.apply at the app's defaults, {side}x{side} hole in {size}x{size}, "
+        f"cut at 5% after {t_cut - start:.1f} s and projected to the whole fill",
     )
 
 
@@ -519,6 +578,47 @@ def _filtered_pngs(size: int) -> dict[str, bytes]:
     return out
 
 
+def _write_paeth_png(path: Path, size: int, band: int = 256) -> None:
+    """An RGBA PNG of `_image`'s ramps with every row Paeth, built and written
+    one band of rows at a time (one IDAT each): a whole-image build at 5000x5000
+    would peak past a gigabyte."""
+    from daubed.io.png_codec import _paeth_predictor, _shift_cols
+
+    rng = np.random.default_rng(5)
+    xs = np.arange(size, dtype=np.int32)[None, :]
+    compressor = zlib.compressobj(1)
+    above = np.zeros(size * 4, dtype=np.int16)
+    with open(path, "wb") as out:
+        out.write(b"\x89PNG\r\n\x1a\n")
+        out.write(_chunk(b"IHDR", struct.pack(">IIBBBBB", size, size, 8, 6, 0, 0, 0)))
+        for top in range(0, size, band):
+            rows = min(band, size - top)
+            ys = np.arange(top, top + rows, dtype=np.int32)[:, None]
+            base = np.empty((rows, size, 4), dtype=np.int16)
+            base[:, :, 0] = xs * 255 // size
+            base[:, :, 1] = ys * 255 // size
+            base[:, :, 2] = (xs + ys) * 255 // (2 * size)
+            base[:, :, 3] = 255
+            base[:, :, :3] += rng.integers(-6, 7, size=(rows, size, 3), dtype=np.int16)
+            orig = np.clip(base, 0, 255).reshape(rows, size * 4)
+            left = _shift_cols(orig, 4)
+            up = np.empty_like(orig)
+            up[0] = above
+            up[1:] = orig[:-1]
+            filtered = np.empty((rows, size * 4 + 1), dtype=np.uint8)
+            filtered[:, 0] = 4
+            filtered[:, 1:] = (orig - _paeth_predictor(left, up, _shift_cols(up, 4))).astype(
+                np.uint8
+            )
+            above = orig[-1].copy()
+            data = compressor.compress(filtered.tobytes())
+            if top + rows >= size:
+                data += compressor.flush()
+            if data:
+                out.write(_chunk(b"IDAT", data))
+        out.write(_chunk(b"IEND", b""))
+
+
 def _io(report: _Report, quick: bool, io_repeats: int, directory: Path) -> None:
     from daubed.io import atomic, png_doc
 
@@ -545,6 +645,18 @@ def _io(report: _Report, quick: bool, io_repeats: int, directory: Path) -> None:
     report.add(
         "png_load_large", _time(lambda: png_doc.load(path), io_repeats),
         f"io.png_doc.load of that file, {size}x{size} RGBA",
+    )
+
+    # Three repeats, not five: before Average and Paeth were vectorized one
+    # open here took 16 s, which five repeats on slow hardware would push
+    # past the per-cell deadline.
+    size = QUICK_SIZE if quick else 5000
+    report.current = "png_load_huge"
+    path = directory / "huge.png"
+    _write_paeth_png(path, size)
+    report.add(
+        "png_load_huge", _time(lambda: png_doc.load(path), min(3, io_repeats)),
+        f"io.png_doc.load, {size}x{size} RGBA, every row filter paeth",
     )
 
     count = 20 if quick else 200

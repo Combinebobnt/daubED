@@ -46,7 +46,11 @@ would be wrong here, not merely unnecessary. The selection is the whole input.
 **A band is searched whole, every step; Search radius applies to Whole layer
 only.** A window centred on the fill front cannot reach a Sides band a
 hole-width away on the far side, so the band replaces the window rather than
-composing with it. Cost follows the band's area, not the hole's.
+composing with it. Each step's cost follows the band's area, and the number of
+steps the hole's; the band's patches are scored by `core/inpaint.py`'s matrix
+scan, which keeps that product affordable up to its memory budget (about
+340,000 candidates at the default patch size) and falls back to the pruned
+scan past it.
 
 **Under Whole layer the search radius is raised to fit the hole.** The search
 window is centred on the fill front, so a hole deeper than about the radius
@@ -79,11 +83,12 @@ the layer untouched. Catching it is `run_operation`'s job, not this module's.
 
 **Previewed through the same fill, and on by default.** The preview runs
 `smart_fill_render` with a progress that never reports, once per spec, and
-crops that result for each rect. Measured with the pruned candidate scan at a
-Sides band at about 0.1 s for a 32x32 hole in a 256x256 image and 0.7 s for
-64x64 in 512x512; the default All around takes 0.4 s and 1.9 s, against
-Whole layer's 0.3 s and 1 s, and the widest band around a 32x32 hole in
-2048x2048 about 18 s. It starts on all the same, as
+crops that result for each rect. Measured at a Sides band at about 0.02 s for
+a 32x32 hole in a 256x256 image and 0.08 s for 64x64 in 512x512; the default
+All around takes 0.05 s and 0.35 s, against Whole layer's 0.15 s and 0.7 s.
+The widest band around a 32x32 hole in 2048x2048 is over the matrix budget
+and takes about 9 s; a 300x300 hole in 5000x5000 at the defaults about 27 s.
+It starts on all the same, as
 other editors' content-aware fills do, because it builds off the GUI thread
 and a newer value change supersedes the running fill, so the dialog never
 waits on it.
@@ -113,7 +118,7 @@ from daubed.core.inpaint import (
     source_candidates,
 )
 from daubed.core.options import ChoiceOption, IntOption
-from daubed.core.progress import NULL_PROGRESS, Progress
+from daubed.core.progress import NULL_PROGRESS, Progress, TimeLeft
 from daubed.core.rasterise import dilate_mask_square
 from daubed.core.selection import Selection, pack_mask
 from daubed.core.stamp import blend_through
@@ -736,7 +741,8 @@ class SmartFillOperation(Operation):
             if prepared is not None:
                 # A whole-layer result, freed before a second one is built.
                 prepared.release()
-            render = smart_fill_render(document, values, progress, swallow=False)
+            # A large Whole layer fill, or a band over the matrix budget, can run minutes.
+            render = smart_fill_render(document, values, TimeLeft(progress), swallow=False)
         if render is None:
             return False
         write_rect = document.selection.bounds.intersect(document.rect)

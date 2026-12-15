@@ -9,13 +9,16 @@ reference it is checked against.
 from __future__ import annotations
 
 import numpy as np
+from numpy.lib.stride_tricks import sliding_window_view
 
 from daubed.core.inpaint import NoSourcePatch
 
 
 def exhaustive_best_candidate(
-    view, valid, target, radius, chunk_rows, variation=0, rng=None, valid_bounds=None, poll=None
+    scoring, valid, target, radius, chunk_rows, variation=0, rng=None, valid_bounds=None, poll=None
 ):
+    patch = 2 * target.half + 1
+    view = sliding_window_view(scoring, (patch, patch), axis=(0, 1))
     grid_h, grid_w = valid.shape
     if radius is None:
         y0, y1, x0, x1 = valid_bounds if valid_bounds is not None else (0, grid_h, 0, grid_w)

@@ -26,7 +26,13 @@ from daubed.core.geometry import Rect, Size, bounding_rect_of_mask
 from daubed.core.inpaint import DEFAULT_SEARCH_RADIUS, NoSourcePatch
 from daubed.core.layer import Layer, PixelKind
 from daubed.core.palette import Palette
-from daubed.core.progress import NULL_PROGRESS, CancelAfter, Cancelled, RecordingProgress
+from daubed.core.progress import (
+    NULL_PROGRESS,
+    CancelAfter,
+    Cancelled,
+    RecordingProgress,
+    TimeLeft,
+)
 from daubed.core.rasterise import dilate_mask_square
 from daubed.core.selection import Selection
 from daubed.io import png_doc
@@ -517,6 +523,15 @@ def test_a_cancelled_fill_leaves_the_layer_and_history_untouched():
     assert len(progress.calls) == 3
     assert np.array_equal(doc.layers[0].pixels, before)
     assert doc.history.undo_items() == ()
+
+
+def test_a_fill_reports_its_time_left(monkeypatch):
+    """Wired, not timed: with no delay the first report past one percent
+    already carries an estimate, which a fill this small puts under a minute."""
+    monkeypatch.setattr(TimeLeft, "DELAY", 0.0)
+    progress = RecordingProgress()
+    assert _apply(_damaged_document(), progress, patch_size=3) is True
+    assert progress.calls[-1][2] == "Less than a minute left"
 
 
 def test_a_cancel_through_run_operation_changes_nothing(window, progress_dialog, monkeypatch):
