@@ -258,13 +258,14 @@ def framework(tmp_path):
     """A fake python.org framework install, the notices and an empty site-packages."""
     base = tmp_path / "Python.framework" / "Versions" / "3.11"
     (base / DYNLOAD).mkdir(parents=True)
-    (base / "lib" / "python3.11" / "LICENSE.txt").write_text("PSF only\n")
+    # Bytes, not text: a Windows run would write CRLF and the copy is compared exactly.
+    (base / "lib" / "python3.11" / "LICENSE.txt").write_bytes(b"PSF only\n")
     for relative in ("Python", "lib/libssl.3.dylib", "lib/libncursesw.5.dylib"):
         (base / relative).write_bytes(thin())
     (base / DYNLOAD / "_ssl.cpython-311-darwin.so").write_bytes(thin())
     notices = tmp_path / "runtime-cpython"
     notices.mkdir()
-    (notices / cpython_notices_name(VERSION)).write_text("OpenSSL\n")
+    (notices / cpython_notices_name(VERSION)).write_bytes(b"OpenSSL\n")
     site = tmp_path / "site-packages"
     site.mkdir()
     return base, notices, site
@@ -331,7 +332,9 @@ def test_the_framework_licence_and_the_exact_version_notices_are_required(framew
     files, gaps = _runtime_collection([], site, bare, "3.11.10", "darwin", notices, notices)
     assert PYTHON_LICENCE_NAME not in files
     assert len(gaps) == 2
-    assert "no Python licence text" in gaps[0] and "lib/python3.11/LICENSE.txt" in gaps[0]
+    # The message names the path in the host's own separators.
+    licence = str(Path("lib", "python3.11", "LICENSE.txt"))
+    assert "no Python licence text" in gaps[0] and licence in gaps[0]
     assert "--regenerate-cpython-notices 3.11.10" in gaps[1]
 
 
