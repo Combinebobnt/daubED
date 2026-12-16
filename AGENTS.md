@@ -171,6 +171,9 @@ which paints nothing inspectable and lays out differently from `xcb`. It is a
 pre-check, not a replacement for the user's eyes-on pass, and not part of the
 gate.
 
+**A `perf_trace` hook costs a few trivial calls while off** and never sits
+in a numpy loop body (its docstring, "Zero cost when off").
+
 **Help screenshots come only from `tools/help_screenshots.py`**, never by
 hand (`--only NAME` regenerates one). A UI change to something pictured
 regenerates its image in the same commit.

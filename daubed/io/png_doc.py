@@ -39,6 +39,7 @@ from pathlib import Path
 
 import numpy as np
 
+from daubed import perf_trace
 from daubed.core.color_profile import (
     COLOR_CHUNK_TYPES,
     ColorProfile,
@@ -1102,4 +1103,8 @@ def save(doc: Document, path: str | os.PathLike) -> None:
     implementation of it: a crash mid-save must leave the previous file exactly
     as it was, and that promise is not one to keep twice.
     """
-    write_bytes(Path(path), encode(document_to_png(doc)))
+    with perf_trace.inner_phase("flatten"):
+        png = document_to_png(doc)
+    with perf_trace.inner_phase("encode"):
+        data = encode(png)
+    write_bytes(Path(path), data)

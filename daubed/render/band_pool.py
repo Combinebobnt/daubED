@@ -24,6 +24,8 @@ from collections.abc import Callable, Sequence
 from concurrent.futures import ThreadPoolExecutor, wait
 from typing import TypeVar
 
+from daubed import perf_trace
+
 T = TypeVar("T")
 
 # The cap, resolved against the cores this process may use. On an eight-layer
@@ -67,18 +69,23 @@ def run_bands(fn: Callable[[T], None], bands: Sequence[T]) -> None:
     caller sees it.
     """
     count = workers()
-    if len(bands) <= 1 or count == 1:
-        for band in bands:
-            fn(band)
-        return
-    pool = _get_pool(count)
-    futures = []
-    try:
-        for band in bands:
-            futures.append(pool.submit(fn, band))
-    finally:
-        # Even when a submit fails, nothing returns while a band still writes.
-        wait(futures)
+    inline = len(bands) <= 1 or count == 1
+    # `timer` is None unless recording: the timed path is chosen here, once per run.
+    with perf_trace.pool_timer("render", 1 if inline else count) as timer:
+        if inline:
+            call = fn if timer is None else timer.wrap(fn)
+            for band in bands:
+                call(band)
+            return
+        pool = _get_pool(count)
+        submit = pool.submit if timer is None else timer.submitter(pool)
+        futures = []
+        try:
+            for band in bands:
+                futures.append(submit(fn, band))
+        finally:
+            # Even when a submit fails, nothing returns while a band still writes.
+            wait(futures)
     for future in futures:
         if future.exception() is not None:
             raise future.exception()

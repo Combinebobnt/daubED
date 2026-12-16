@@ -190,6 +190,7 @@ POLICY = {
     "DialogHelpPopup": _NOT_APPLYING,
     "ThemeEditorDialog": _NOT_APPLYING,
     "CrashDialog": _NOT_APPLYING,
+    "PerfTraceDialog": _NOT_APPLYING,
     "MacroDialog": _NOT_APPLYING,
     "MacroEditorDialog": _NOT_APPLYING,
     "TransferStepsDialog": _NOT_APPLYING,

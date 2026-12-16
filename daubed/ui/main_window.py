@@ -68,7 +68,7 @@ from PyQt5.QtWidgets import (
 )
 
 from daubed import __version__ as VERSION
-from daubed import session_log
+from daubed import perf_trace, session_log
 from daubed.core import (
     brightmap,
     clipboard,
@@ -476,6 +476,16 @@ def _status_clock() -> float:
 def _remaining_ms(deadline: float) -> int:
     """Milliseconds left before `deadline` on `_status_clock`, zero or less once past."""
     return int(round((deadline - _status_clock()) * 1000.0))
+
+
+def _preview_window_label(window) -> str:
+    """The perf trace's name for a preview session no operation named: the
+    title of the dialog or window showing it, else "preview"."""
+    shown = QApplication.activeModalWidget() or QApplication.activeWindow()
+    if shown is None or shown is window:
+        return "preview"
+    # A selection suffix in brackets is not part of the name.
+    return shown.windowTitle().split(" (")[0].strip() or "preview"
 
 
 def _menu_title(text: str) -> str:
@@ -1545,6 +1555,9 @@ class MainWindow(QMainWindow):
 
     #: Emitted when `_operation_running` goes from True to False.
     operation_finished = pyqtSignal()
+
+    #: The operation whose preview is showing, naming its `perf preview` line.
+    _perf_preview_label: str | None = None
 
     @property
     def _operation_running(self) -> bool:
@@ -4961,6 +4974,11 @@ class MainWindow(QMainWindow):
             "What this session has done so far, for a bug report.",
         )
         self._add_action(
+            menu, "Perf &Trace...", "help-perf-trace", self.show_perf_trace,
+            "Time strokes, effects, repaints and freezes, to find what makes "
+            "the program slow on this machine.",
+        )
+        self._add_action(
             menu, "&About daubED", "help-about", self.show_about,
             "Version and licence.",
         )
@@ -5233,6 +5251,8 @@ class MainWindow(QMainWindow):
         self.canvas.stroke_started.connect(self._effect_brush_stroke_started)
         self.canvas.stroke_started.connect(self._update_channel_actions)
         self.canvas.stroke_finished.connect(self._after_stroke)
+        # After `_after_stroke`, so its work is on the trace's drag line.
+        self.canvas.reconnect_perf_drag_end()
         self.canvas.deselect_requested.connect(self._on_canvas_escape)
         self.canvas.mirror_axes_moved.connect(self._on_mirror_axes_moved)
         self.canvas.preview_rendering_changed.connect(self._on_preview_rendering)
@@ -7841,24 +7861,25 @@ class MainWindow(QMainWindow):
         needs the same narrow call rather than a dependency on the full
         `_update_document_actions` sweep this method deliberately skips.
         """
-        self._refresh_title()
-        self._update_history_actions()
-        self._sync_selection()
-        self._update_selection_actions()
-        self._update_clipboard_actions()
-        self._update_operation_actions()
-        # A macro row's `check` is operation availability, so it goes stale the same way.
-        self._update_macro_actions()
-        self._update_geometry_actions()
-        self._sync_offset_marker()
-        # A stroke can be an offset drag, and the editor is the only surface
-        # that shows the number the drag landed on.
-        self._sync_offsets_dialog()
-        # A stroke is the commonest way the pixel under a motionless cursor
-        # changes, and the pointer is usually still sitting on what was just
-        # painted, so the readout beside it is describing the colour that
-        # pixel was a moment ago.
-        self._refresh_cursor_readout()
+        with perf_trace.inner_phase("after-stroke"):
+            self._refresh_title()
+            self._update_history_actions()
+            self._sync_selection()
+            self._update_selection_actions()
+            self._update_clipboard_actions()
+            self._update_operation_actions()
+            # A macro row's `check` is operation availability, so it goes stale the same way.
+            self._update_macro_actions()
+            self._update_geometry_actions()
+            self._sync_offset_marker()
+            # A stroke can be an offset drag, and the editor is the only surface
+            # that shows the number the drag landed on.
+            self._sync_offsets_dialog()
+            # A stroke is the commonest way the pixel under a motionless cursor
+            # changes, and the pointer is usually still sitting on what was just
+            # painted, so the readout beside it is describing the colour that
+            # pixel was a moment ago.
+            self._refresh_cursor_readout()
 
     def _build_palette_actions(self) -> None:
         """Create the palette commands, in one place.
@@ -9384,21 +9405,24 @@ class MainWindow(QMainWindow):
             # Looked up per call: tests replace the method on the instance.
             self._set_operation_preview(spec)
 
+        self._perf_preview_label = operation.name
         try:
-            dialog = self.operation_dialog(
-                operation, document, self, preview=preview,
-                layers=layer_targets, tiling=self.canvas.set_ring_override,
-                applies=True, fresh=not reopen, one_image=len(targets) <= 1,
-                **({"keep_opening_seed": True} if reopen else {}),
-            )
-            self._suffix_selection_title(
-                dialog, targets, operation.name, layers=len(layer_targets or ()),
-            )
-            if getattr(dialog, "tiling_box", None) is not None:
-                hbar = self.canvas.horizontalScrollBar()
-                vbar = self.canvas.verticalScrollBar()
-                view = (self.canvas.zoom_index, hbar.value(), vbar.value())
-                self.canvas.set_ring_override(dialog.tiled_axes())
+            # Closed before `exec_`: the time the user spends in the dialog is never an op.
+            with perf_trace.op(f"dialog-{operation.name}"):
+                dialog = self.operation_dialog(
+                    operation, document, self, preview=preview,
+                    layers=layer_targets, tiling=self.canvas.set_ring_override,
+                    applies=True, fresh=not reopen, one_image=len(targets) <= 1,
+                    **({"keep_opening_seed": True} if reopen else {}),
+                )
+                self._suffix_selection_title(
+                    dialog, targets, operation.name, layers=len(layer_targets or ()),
+                )
+                if getattr(dialog, "tiling_box", None) is not None:
+                    hbar = self.canvas.horizontalScrollBar()
+                    vbar = self.canvas.verticalScrollBar()
+                    view = (self.canvas.zoom_index, hbar.value(), vbar.value())
+                    self.canvas.set_ring_override(dialog.tiled_axes())
             if dialog.exec_() != QDialog.Accepted:
                 return False
             values.update(_built_operation_values(operation, dialog.values()))
@@ -9904,6 +9928,10 @@ class MainWindow(QMainWindow):
         handed to `apply`, which commits it only if it still matches the
         document and these values. Passed for a single image's run only.
         """
+        with perf_trace.op(f"apply-{name}"):
+            return self._apply_operation_now(name, values, prepared=prepared)
+
+    def _apply_operation_now(self, name: str, values: dict, *, prepared) -> bool:
         document = self._document
         if document is None or not self._store_operation_values(name, values):
             return False
@@ -9924,13 +9952,15 @@ class MainWindow(QMainWindow):
             if operation.long_running:
                 with progress.open_progress(self, operation.title) as reporter:
                     try:
-                        changed = apply_tagged(
-                            operation, document, chosen, reporter, prepared=prepared
-                        )
+                        with perf_trace.inner_phase("run"):
+                            changed = apply_tagged(
+                                operation, document, chosen, reporter, prepared=prepared
+                            )
                     except Cancelled:
                         return False
             else:
-                changed = apply_tagged(operation, document, chosen)
+                with perf_trace.inner_phase("run"):
+                    changed = apply_tagged(operation, document, chosen)
         except RegionEmpty as empty:
             self._show_status_message(f"{empty.reason}.", 8000)
             return False
@@ -9940,10 +9970,13 @@ class MainWindow(QMainWindow):
         self._macro_recorder.note(name, chosen)
         if changed:
             self._remember_effect(name, chosen)
-            if selecting:
-                self._after_selection_change()
-            else:
-                self._after_history_change(damage=_sole_new_damage(document.history, before))
+            with perf_trace.inner_phase("refresh"):
+                if selecting:
+                    self._after_selection_change()
+                else:
+                    self._after_history_change(
+                        damage=_sole_new_damage(document.history, before)
+                    )
             if report:
                 self._show_status_message(report, 8000)
         else:
@@ -9964,6 +9997,10 @@ class MainWindow(QMainWindow):
         progress dialog, whose Cancel takes effect between layers; a cancel
         or an error puts back every layer already changed.
         """
+        with perf_trace.op(f"apply-{name}"):
+            return self._apply_operation_over_layers_now(name, values, indices)
+
+    def _apply_operation_over_layers_now(self, name: str, values: dict, indices) -> bool:
         document = self._document
         if document is None:
             return False
@@ -9987,14 +10024,15 @@ class MainWindow(QMainWindow):
         report = operation.run_report(document, chosen, layers=tuple(indices))
         try:
             with progress.open_progress(self, operation.title) as reporter:
-                outcome = apply_over_layers(
-                    operation,
-                    document,
-                    indices,
-                    chosen,
-                    progress=reporter,
-                    describe=lambda changed: f"{title} ({_plural(changed, 'layer')})",
-                )
+                with perf_trace.inner_phase("run"):
+                    outcome = apply_over_layers(
+                        operation,
+                        document,
+                        indices,
+                        chosen,
+                        progress=reporter,
+                        describe=lambda changed: f"{title} ({_plural(changed, 'layer')})",
+                    )
         except Cancelled:
             # A member written and rolled back has been touched and undone,
             # and may have cleared the redo list: both must reach the window.
@@ -10011,7 +10049,8 @@ class MainWindow(QMainWindow):
         self._macro_recorder.note(name, chosen)
         if outcome.changed:
             self._remember_effect(name, chosen)
-            self._after_history_change()
+            with perf_trace.inner_phase("refresh"):
+                self._after_history_change()
             applied = f"{title} applied to {_plural(outcome.changed, 'layer')}."
             if report:
                 self._show_status_message(f"{applied} {report}", 8000)
@@ -10166,8 +10205,26 @@ class MainWindow(QMainWindow):
         The reusable half of the custom-dialog seam: a dialog is handed this
         callable and never learns what a canvas is, so two operations
         previewing different things push the identical object.
+
+        While recording, a clear ends the perf trace's preview session, its
+        line named by `_perf_preview_label` (the operation, set by
+        `_choose_operation_values`) or else by the window showing the
+        preview. The clear itself is timed as `join on close`: the wait for
+        the build thread, before an apply may write the layer it reads.
         """
-        self.canvas.set_preview(preview)
+        if preview is not None:
+            if self._perf_preview_label is None and perf_trace.is_enabled():
+                self._perf_preview_label = _preview_window_label(self)
+            self.canvas.set_preview(preview)
+            return
+        label, self._perf_preview_label = self._perf_preview_label, None
+        if not perf_trace.is_enabled():
+            self.canvas.set_preview(None)
+            return
+        start = perf_trace.now()
+        self.canvas.set_preview(None)
+        join_ms = (perf_trace.now() - start) * 1000
+        perf_trace.preview_session_end(label or "preview", join_ms)
 
     def _pick_document_colour(self, global_point) -> tuple | None:
         """The active layer's colour under `global_point`, for dialog pickers,
@@ -12558,14 +12615,26 @@ class MainWindow(QMainWindow):
         if options is None:
             session_log.log(f"Open skipped: {path} (load-options prompt cancelled)")
             return "skipped"
+        # The trace's op opens after the load-options prompt and closes before
+        # any later prompt, so time spent answering one is never in it.
+        with contextlib.ExitStack() as traced:
+            traced.enter_context(perf_trace.op("open"))
+            return self._load_and_adopt(path, options, traced, report_errors=report_errors)
 
+    def _load_and_adopt(
+        self, path: Path, options: dict, traced: contextlib.ExitStack, *, report_errors: bool
+    ) -> str:
+        """`_open_path` after its load-options prompt. `traced` holds the
+        trace's open op, closed before a prompt."""
         try:
-            document = formats.load_any(path, **options)
+            with perf_trace.inner_phase("load"):
+                document = formats.load_any(path, **options)
         except Exception as exc:
             # Deliberately broad: a malformed file can fail in the codec, in
             # zlib, or in numpy, and every one of those is the same thing to a
             # user: this file did not open. Letting it propagate would take
             # down the window over a bad file.
+            traced.close()
             session_log.error(f"Open failed: {path} ({type(exc).__name__}: {exc})")
             if report_errors:
                 QMessageBox.critical(
@@ -12576,6 +12645,9 @@ class MainWindow(QMainWindow):
             return "failed"
 
         session_log.log(f"Opened {path}")
+        if perf_trace.is_enabled():
+            size = document.size
+            perf_trace.note(f"{formats.format_name_for(path)} {size.w}x{size.h}")
 
         # A Doom lump codec hands back a document on a placeholder grey ramp,
         # since a lump stores no colours of its own: offer a real palette
@@ -12583,6 +12655,9 @@ class MainWindow(QMainWindow):
         # True for every other format, so the truecolour logic below stays
         # uniform rather than growing a second lump-only branch.
         needs_attach = getattr(formats.codec_for(path), "NEEDS_PALETTE_ATTACH", False)
+        if needs_attach:
+            # A palette prompt follows, so such an open traces its load alone.
+            traced.close()
         attached = self._attach_lump_palette(document, path) if needs_attach else True
 
         # Converted here, before the document reaches the canvas or a panel, so
@@ -12616,14 +12691,16 @@ class MainWindow(QMainWindow):
                 or self.open_indexed_native_as_truecolour
             )
         )
-        if converted:
-            commands.convert_to_rgba(document, restore_on_save=True)
-            document.history.clear()
-        # After the truecolour conversion, so an indexed file it just
-        # converted still counts as indexed by its remembered palette.
-        self._apply_tagged_profile_preference(document, native=formats.is_native(path))
+        with perf_trace.inner_phase("convert"):
+            if converted:
+                commands.convert_to_rgba(document, restore_on_save=True)
+                document.history.clear()
+            # After the truecolour conversion, so an indexed file it just
+            # converted still counts as indexed by its remembered palette.
+            self._apply_tagged_profile_preference(document, native=formats.is_native(path))
 
-        self._adopt_document(document, path, append=True)
+        with perf_trace.inner_phase("build"):
+            self._adopt_document(document, path, append=True)
         if converted:
             self._show_status_message(
                 "Opened as truecolour; " + WRITEBACK_ARMED_NOTE, 8000
@@ -13611,7 +13688,9 @@ class MainWindow(QMainWindow):
         """
         warnings_before = list(self._document.warnings)
         try:
-            formats.save_any(self._document, path, **codec_options)
+            # Around the write alone: the file dialog and the losses prompt come before it.
+            with perf_trace.op("save"):
+                formats.save_any(self._document, path, **codec_options)
         except SaveRefusal as exc:
             # The late tier: only the flattened pixels could say this one,
             # e.g. content that has outgrown the palette it goes back into.
@@ -16544,20 +16623,27 @@ class MainWindow(QMainWindow):
         """
         if self._document is None:
             return
-        if self.canvas.step_back_or_cancel():
-            self._after_history_change()
-            if not self._rewinding:
-                session_log.log("Undo (tool step)")
-            return
-        if not self._document.history.can_undo:
-            return
-        self._suspend_effect_brush_preview()
-        item = self._document.history.undo(self._document)
-        if item is not None:
-            self.layers_panel.reveal_active()
-        self._after_history_change(damage=None if item is None else item.damage)
-        if item is not None and not self._rewinding:
-            session_log.log(f"Undo: {item.description}")
+        # A History panel jump is one op, and each undo in it adds to its phases.
+        with contextlib.nullcontext() if self._rewinding else perf_trace.op("undo"):
+            with perf_trace.inner_phase("history"):
+                stepped = self.canvas.step_back_or_cancel()
+            if stepped:
+                with perf_trace.inner_phase("refresh"):
+                    self._after_history_change()
+                if not self._rewinding:
+                    session_log.log("Undo (tool step)")
+                return
+            if not self._document.history.can_undo:
+                return
+            self._suspend_effect_brush_preview()
+            with perf_trace.inner_phase("history"):
+                item = self._document.history.undo(self._document)
+            with perf_trace.inner_phase("refresh"):
+                if item is not None:
+                    self.layers_panel.reveal_active()
+                self._after_history_change(damage=None if item is None else item.damage)
+            if item is not None and not self._rewinding:
+                session_log.log(f"Undo: {item.description}")
 
     def redo(self) -> None:
         """Step a live tool forward, or failing that, redo.
@@ -16575,24 +16661,30 @@ class MainWindow(QMainWindow):
         """
         if self._document is None:
             return
-        if self.canvas.step_forward():
-            self._after_history_change()
-            if not self._rewinding:
-                session_log.log("Redo (tool step)")
-            return
-        if not self._document.history.can_redo:
-            return
-        # Shows nothing, so it ends as it does before any other document command.
-        self.canvas.end_empty_placement()
-        if self.canvas.tool_is_live or self.canvas.tool_can_step_back:
-            return
-        self._suspend_effect_brush_preview()
-        item = self._document.history.redo(self._document)
-        if item is not None:
-            self.layers_panel.reveal_active()
-        self._after_history_change(damage=None if item is None else item.damage)
-        if item is not None and not self._rewinding:
-            session_log.log(f"Redo: {item.description}")
+        with contextlib.nullcontext() if self._rewinding else perf_trace.op("redo"):
+            with perf_trace.inner_phase("history"):
+                stepped = self.canvas.step_forward()
+            if stepped:
+                with perf_trace.inner_phase("refresh"):
+                    self._after_history_change()
+                if not self._rewinding:
+                    session_log.log("Redo (tool step)")
+                return
+            if not self._document.history.can_redo:
+                return
+            # Shows nothing, so it ends as it does before any other document command.
+            self.canvas.end_empty_placement()
+            if self.canvas.tool_is_live or self.canvas.tool_can_step_back:
+                return
+            self._suspend_effect_brush_preview()
+            with perf_trace.inner_phase("history"):
+                item = self._document.history.redo(self._document)
+            with perf_trace.inner_phase("refresh"):
+                if item is not None:
+                    self.layers_panel.reveal_active()
+                self._after_history_change(damage=None if item is None else item.damage)
+            if item is not None and not self._rewinding:
+                session_log.log(f"Redo: {item.description}")
 
     def rewind_to(self, target: int) -> None:
         """Undo or redo until `target` edits are applied.
@@ -16617,8 +16709,13 @@ class MainWindow(QMainWindow):
         """
         if self._document is None:
             return
+        with perf_trace.op("history-jump"):
+            self._rewind_steps(target)
+
+    def _rewind_steps(self, target: int) -> None:
         if self.canvas.cancel_stroke():
-            self._after_history_change()
+            with perf_trace.inner_phase("refresh"):
+                self._after_history_change()
         self.canvas.forget_step_history()
         history = self._document.history
         start = len(history.undo_items())
@@ -17316,7 +17413,11 @@ class MainWindow(QMainWindow):
         block = self._adapt_or_offer_conversion(source)
         if block is None:
             return False
+        # After the conversion offer, whose prompt is the user's time, not the op's.
+        with perf_trace.op("paste"):
+            return self._float_pasted_block(block, prefer_origin=prefer_origin)
 
+    def _float_pasted_block(self, block, *, prefer_origin: bool) -> bool:
         self.canvas.commit_tool()
         self.select_tool("move")
         tool = self._tools.get("move")
@@ -17331,7 +17432,9 @@ class MainWindow(QMainWindow):
         if prefer_origin and not block.rect.intersect(self._document.rect).is_empty:
             origin = block.origin
         # A refusal is reported by the tool itself, naming the layer and why.
-        if not tool.adopt(context, block.moved_to(origin)):
+        with perf_trace.inner_phase("adopt"):
+            adopted = tool.adopt(context, block.moved_to(origin))
+        if not adopted:
             return False
         self._after_stroke()
         return True
@@ -18122,6 +18225,22 @@ class MainWindow(QMainWindow):
         dialog.raise_()
         dialog.activateWindow()
         return dialog
+
+    def show_perf_trace(self) -> QDialog:
+        """Open the Perf Trace window, building it once and reusing it.
+
+        Kept like the diagnostics dialog rather than built fresh like the
+        session log: its view follows the trace live while it exists, and
+        recording outlives the window being closed.
+        """
+        from daubed.ui.perf_trace_dialog import PerfTraceDialog
+
+        if getattr(self, "_perf_trace_dialog", None) is None:
+            self._perf_trace_dialog = PerfTraceDialog(self)
+        self._perf_trace_dialog.show()
+        self._perf_trace_dialog.raise_()
+        self._perf_trace_dialog.activateWindow()
+        return self._perf_trace_dialog
 
     def show_shortcuts(self) -> None:
         """Open the keyboard shortcuts window, building it once and reusing

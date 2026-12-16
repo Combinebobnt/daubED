@@ -508,7 +508,15 @@ class _StripCanvas(QWidget):
             del self._cache[uid]
 
     def _render_thumbnail(self, compositor: DocumentCompositor) -> QImage:
-        source = compositor.composite()
+        # The canvas's compositor reports to the perf trace; this call's passes
+        # show as `strip`, apart from the canvas's own.
+        owner = compositor.perf_owner
+        if owner is not None:
+            compositor.perf_owner = "strip"
+        try:
+            source = compositor.composite()
+        finally:
+            compositor.perf_owner = owner
         reduced = source.scaled(
             self._box, self._box, Qt.KeepAspectRatio, Qt.SmoothTransformation
         )

@@ -116,6 +116,19 @@ def _environment_text() -> str:
         )
 
 
+def _perf_trace_text() -> str:
+    """The perf trace's newest entries for the dump, when it was recording;
+    empty otherwise, and empty rather than raising inside the crash hook."""
+    try:
+        from daubed import perf_trace
+
+        if not perf_trace.is_enabled():
+            return ""
+        return perf_trace.text(last=crash_report.TRACE_ENTRIES)
+    except Exception:
+        return ""
+
+
 def _open_crash_dialog(
     summary: str, dump_path: Path, dump_text: str, from_last_session: bool = False
 ):
@@ -184,6 +197,7 @@ def _handle_exception(exc_type, exc_value, exc_tb) -> None:
             exc_tb,
             env_text=_environment_text(),
             log_text=session_log.get_log_text(),
+            trace_text=_perf_trace_text(),
         )
         dump_path = crash_report.write_report(text, dump_dir)
         _dumps_this_session.add(dump_path)
@@ -459,6 +473,19 @@ def main(argv: list[str] | None = None) -> int:
     ready_file = os.environ.get("DAUBED_READY_FILE")
     if ready_file:
         Path(ready_file).touch()
+
+    # `DAUBED_PERF_TRACE=1` turned recording on at import; the timers, the gc
+    # hook and the `perf env` line need the window, and go in before any
+    # file opens so a load at startup is traced.
+    from daubed import perf_trace
+
+    if perf_trace.is_enabled():
+        from daubed.ui import perf_watch
+
+        perf_watch.begin(window)
+    # The last op and view lines are written on quiet, which a quit never
+    # reaches; without this the file mirror ends before them.
+    app.aboutToQuit.connect(lambda: perf_trace.flush_idle(force=True))
 
     # Addon window hooks run here: after the ready touch, so a hook cannot
     # hold the launcher's splash, and before either file source below, so a

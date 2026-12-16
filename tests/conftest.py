@@ -51,6 +51,11 @@ if sys.platform == "win32":
 for _blas_threads in ("OPENBLAS_NUM_THREADS", "OMP_NUM_THREADS", "MKL_NUM_THREADS"):
     os.environ.setdefault(_blas_threads, "1")
 
+# Before anything from daubed is imported: `perf_trace` reads both at import,
+# and a value left in the developer's shell would record the whole suite.
+os.environ.pop("DAUBED_PERF_TRACE", None)
+os.environ.pop("DAUBED_PERF_TRACE_FILE", None)
+
 import pytest  # noqa: E402
 
 from daubed.core import bands as _bands  # noqa: E402
@@ -1284,6 +1289,26 @@ def no_held_keyboard_modifier(flush_deferred_deletes):
     app = QApplication.instance()
     if app is not None:
         release_held_modifiers(app)
+
+
+@pytest.fixture(autouse=True)
+def perf_trace_left_off():
+    """Fail a test that ends with perf trace recording on, then reset it.
+
+    The recorder is module state, and a test that leaves it on makes every
+    later test in the worker pay for recording and write lines nobody reads,
+    under some orders only. Reset either way, the gc hook removed with it,
+    so the rest of the run starts clean.
+    """
+    yield
+    from daubed import perf_trace
+
+    left_on = perf_trace.is_enabled()
+    perf_trace.reset()
+    perf_trace.enable(False)
+    perf_trace.set_gc_hook(False)
+    if left_on:
+        pytest.fail("the test left perf trace recording on: call perf_trace.enable(False)")
 
 
 @pytest.fixture(scope="session")

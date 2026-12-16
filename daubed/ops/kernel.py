@@ -67,6 +67,7 @@ from typing import Callable, Sequence
 
 import numpy as np
 
+from daubed import perf_trace
 from daubed.core.edges import EdgeBehaviour, remap_axis
 from daubed.core.geometry import Rect, align_to_grid, stride
 from daubed.core.history import commands
@@ -493,42 +494,52 @@ def tiled(
 
         if progress is not None:
             report(0)
-        if len(rects) <= 1 or resolved == 1:
-            for done, tile_rect in enumerate(rects, 1):
-                _run_tile(tile_rect)
-                if progress is not None:
-                    report(done)
-            return result
+        inline = len(rects) <= 1 or resolved == 1
+        # `timer` is None unless recording: the timed path is chosen here, once per run.
+        with perf_trace.pool_timer("kernel", 1 if inline else resolved) as timer:
+            if timer is not None and progress is not None:
+                report = timer.on_done(report)
+            if inline:
+                run_tile = _run_tile if timer is None else timer.wrap(_run_tile)
+                for done, tile_rect in enumerate(rects, 1):
+                    run_tile(tile_rect)
+                    if progress is not None:
+                        report(done)
+                return result
 
-        # No locking needed: `result` is one pre-allocated array and every tile
-        # writes a disjoint slice of it, while `read_window` always hands back a
-    # copy (`np.ix_` fancy indexing copies), so no tile aliases the source.
-        with ThreadPoolExecutor(max_workers=resolved) as pool:
-            if progress is None:
-                for _ in pool.map(_run_tile, rects):
-                    pass
-            else:
-                remaining = iter(rects)
-                pending = set()
-                done = 0
-                try:
-                    for tile_rect in rects[:resolved]:
-                        pending.add(pool.submit(_run_tile, next(remaining)))
-                    while pending:
-                        finished, pending = wait(pending, return_when=FIRST_COMPLETED)
-                        for future in finished:
-                            future.result()
-                            done += 1
-                            report(done)
-                        for _ in finished:
-                            tile_rect = next(remaining, None)
-                            if tile_rect is not None:
-                                pending.add(pool.submit(_run_tile, tile_rect))
-                except BaseException:
-                    stop.cancel()
-                    for future in pending:
-                        future.cancel()
-                    raise
+            # No locking needed: `result` is one pre-allocated array and every tile
+            # writes a disjoint slice of it, while `read_window` always hands back a
+            # copy (`np.ix_` fancy indexing copies), so no tile aliases the source.
+            with ThreadPoolExecutor(max_workers=resolved) as pool:
+                if progress is None:
+                    run_tile = _run_tile if timer is None else timer.wrap(_run_tile)
+                    for _ in pool.map(run_tile, rects):
+                        pass
+                else:
+                    # One tile per worker is submitted at a time, so each one's wait
+                    # is counted from its own submit.
+                    submit = pool.submit if timer is None else timer.submitter(pool)
+                    remaining = iter(rects)
+                    pending = set()
+                    done = 0
+                    try:
+                        for tile_rect in rects[:resolved]:
+                            pending.add(submit(_run_tile, next(remaining)))
+                        while pending:
+                            finished, pending = wait(pending, return_when=FIRST_COMPLETED)
+                            for future in finished:
+                                future.result()
+                                done += 1
+                                report(done)
+                            for _ in finished:
+                                tile_rect = next(remaining, None)
+                                if tile_rect is not None:
+                                    pending.add(submit(_run_tile, tile_rect))
+                    except BaseException:
+                        stop.cancel()
+                        for future in pending:
+                            future.cancel()
+                        raise
         return result
 
     return _tiled_kernel

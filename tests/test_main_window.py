@@ -3080,6 +3080,7 @@ def test_the_help_menu_exposes_the_documentation_commands(window):
         "View &Licence...",
         "&Diagnostics...",
         "&Session Log...",
+        "Perf &Trace...",
         "&About daubED",
     ]
 

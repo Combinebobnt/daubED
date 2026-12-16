@@ -331,3 +331,14 @@ image you switched to. Warnings and errors are coloured and also start with
 `WARNING:` or `ERROR:`, so the level survives a copy and paste. A line
 repeated straight after itself is counted rather than written again, as in
 `Edit: Pencil (x12)`.
+
+**Help > Perf Trace** is for when daubED feels slow on your machine. Nothing
+is recorded until you tick **Record**; from then on each stroke, effect,
+undo, open, save, stretch of repainting and freeze gets a line saying where
+its time went, and the window shows them as they arrive. Closing the window
+keeps recording; untick Record to stop. Type a note and press **Add Marker**
+(or Enter) to say what you were doing, then **Copy All** or **Save As** the
+text into a bug report. Starting daubED with `DAUBED_PERF_TRACE=1` set
+records from the start, so opening a file at launch is traced too, and
+`DAUBED_PERF_TRACE_FILE` set to a file path also writes every line to that
+file as it is recorded, in case the program freezes before you can copy it.

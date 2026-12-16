@@ -229,3 +229,9 @@ def test_the_crash_path_imports_without_pyqt5(monkeypatch):
     _import_fresh_without_pyqt5(
         monkeypatch, ["daubed.session_log", "daubed.crash_report"]
     )
+
+
+def test_the_perf_trace_imports_without_pyqt5(monkeypatch):
+    """`core/` calls the recorder, so it must stay as displayless as `core/`;
+    it reads the platform name only from a Qt the app has already loaded."""
+    _import_fresh_without_pyqt5(monkeypatch, ["daubed.perf_trace_lines", "daubed.perf_trace"])

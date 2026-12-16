@@ -35,13 +35,31 @@ from typing import Any, Callable
 
 from PyQt5.QtCore import QObject, Qt, pyqtSignal
 
+from daubed import perf_trace
 from daubed.core.progress import Cancelled, CancelToken, cancel_scope
 
 #: `on_done(result, error)`: exactly one of the two is None.
 DoneCallback = Callable[[Any, BaseException | None], None]
 
+#: The key the perf trace's preview hooks get. One preview shows at a time, and
+#: the session's line is named by whoever set the preview, not by this key.
+PERF_KEY = "operation-preview"
+
 
 def _run(build: Callable[[], Any], token: CancelToken):
+    """`(result, error)` for one build, on whichever thread runs it. While
+    recording, its time goes to the open preview session's `build`."""
+    if not perf_trace.is_enabled():
+        return _build(build, token)
+    start = perf_trace.now()
+    result, error = _build(build, token)
+    perf_trace.preview_built(
+        PERF_KEY, (perf_trace.now() - start) * 1000, isinstance(error, Cancelled)
+    )
+    return result, error
+
+
+def _build(build: Callable[[], Any], token: CancelToken):
     try:
         with cancel_scope(token):
             token.check()

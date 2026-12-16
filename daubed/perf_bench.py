@@ -303,7 +303,9 @@ def _blas_name() -> str | None:
         return None
 
 
-def _defender() -> str:
+def defender_realtime() -> str:
+    """Whether Windows Defender's real-time scanning is on: `True`, `False`,
+    `unknown`, or `n/a` off Windows. Its PowerShell probe can take seconds."""
     if sys.platform != "win32":
         return "n/a"
     import subprocess
@@ -323,37 +325,47 @@ def _defender() -> str:
     return answer if answer in ("True", "False") else "unknown"
 
 
-def _environment(report: _Report, app) -> None:
+def environment_pairs(app) -> list[tuple[str, object]]:
+    """The machine and build, as (key, value) pairs: the bench's `env:`
+    header and Perf Trace's `perf env` line. Leaves out `defender_realtime`,
+    whose probe can take seconds; each caller fetches it in its own way."""
     from PyQt5.QtCore import PYQT_VERSION_STR, QT_VERSION_STR
 
     from daubed.core import bands
     from daubed.ops import kernel
     from daubed.render import band_pool
 
-    report.add_env("os", f"{platform.system()} {platform.release()} ({platform.version()})")
-    report.add_env("machine", platform.machine())
-    report.add_env("python", sys.version.split()[0])
-    report.add_env("numpy", np.__version__)
-    report.add_env("pyqt5", PYQT_VERSION_STR)
-    report.add_env("qt", QT_VERSION_STR)
-    report.add_env("frozen", bool(getattr(sys, "frozen", False)))
-    report.add_env("cpu_count", os.cpu_count())
-    report.add_env("pool_bands", bands.workers())
-    report.add_env("pool_kernel", kernel._default_workers())
-    report.add_env("pool_render", band_pool.workers())
+    pairs: list[tuple[str, object]] = [
+        ("os", f"{platform.system()} {platform.release()} ({platform.version()})"),
+        ("machine", platform.machine()),
+        ("python", sys.version.split()[0]),
+        ("numpy", np.__version__),
+        ("pyqt5", PYQT_VERSION_STR),
+        ("qt", QT_VERSION_STR),
+        ("frozen", bool(getattr(sys, "frozen", False))),
+        ("cpu_count", os.cpu_count()),
+        ("pool_bands", bands.workers()),
+        ("pool_kernel", kernel._default_workers()),
+        ("pool_render", band_pool.workers()),
+    ]
     total, available = _ram()
-    report.add_env("ram_total", total)
-    report.add_env("ram_available", available)
+    pairs += [("ram_total", total), ("ram_available", available)]
     blas = _blas_name()
     if blas is not None:
-        report.add_env("blas", blas)
-    report.add_env("defender_realtime", _defender())
-    report.add_env("qt_platform", app.platformName())
+        pairs.append(("blas", blas))
+    pairs.append(("qt_platform", app.platformName()))
     screen = app.primaryScreen()
     if screen is not None:
         size = screen.size()
-        report.add_env("screen", f"{size.width()}x{size.height()}")
-        report.add_env("device_pixel_ratio", screen.devicePixelRatio())
+        pairs.append(("screen", f"{size.width()}x{size.height()}"))
+        pairs.append(("device_pixel_ratio", screen.devicePixelRatio()))
+    return pairs
+
+
+def _environment(report: _Report, app) -> None:
+    for key, value in environment_pairs(app):
+        report.add_env(key, value)
+    report.add_env("defender_realtime", defender_realtime())
 
 
 # ----------------------------------------------------------------------
@@ -912,6 +924,14 @@ def _gui(report: _Report, app, size: int, quick: bool, repeats: int, force_displ
     shows = platform_name not in _HEADLESS_PLATFORMS or force_display
     # Made here, so a cell that raises still leaves a window to tear down.
     window = MainWindow()
+    # `DAUBED_PERF_TRACE=1` measures the trace's own cost: the heartbeat and
+    # the gc hook run too, as they would in a traced session.
+    from daubed import perf_trace
+    from daubed.ui import perf_watch
+
+    traced = perf_trace.is_enabled()
+    if traced:
+        perf_watch.begin(window)
     try:
         _window, doc, select = _window_cells(report, app, window, size, quick, repeats, shows)
         if shows:
@@ -921,6 +941,8 @@ def _gui(report: _Report, app, size: int, quick: bool, repeats: int, force_displ
                 if _group == "display":
                     report.skip(cell, f"skipped: {platform_name}")
     finally:
+        if traced:
+            perf_watch.end()
         for entry in window._docset:
             entry.document.history.mark_clean()
         window.hide()

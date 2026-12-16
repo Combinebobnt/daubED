@@ -66,6 +66,7 @@ from PyQt5.QtWidgets import (
     QGraphicsView,
 )
 
+from daubed import perf_trace
 from daubed.core.clipboard import fade_by_coverage
 from daubed.core.document import Document
 from daubed.core.geometry import (
@@ -97,7 +98,7 @@ from daubed.core.transform import (
 )
 from daubed.render.ants import reduce_max, trace_local
 from daubed.render.buffers import ArgbBuffer, pack_premultiplied
-from daubed.render.compositor import DocumentCompositor
+from daubed.render.compositor import PERF_OWN, DocumentCompositor
 from daubed.render.frame_view import (
     FUTURE_TINT,
     PAST_TINT,
@@ -998,6 +999,8 @@ class CanvasItem(QGraphicsItem):
         #: of the one layer Frame View showed, or None for the whole stack.
         self._preview_buffer_window: tuple[Rect, int, int | None] | None = None
         self._preview_key = None
+        #: A built buffer no paint has blitted yet: the perf trace's `shown`.
+        self._preview_unshown = False
         #: `(spec, {layer uid: full-resolution render})` for a stepped spatial
         #: `WindowPreview` or `LayersPreview`.
         self._preview_full = None
@@ -2046,12 +2049,13 @@ class CanvasItem(QGraphicsItem):
     # ------------------------------------------------------------------
 
     def paint(self, painter: QPainter, option, widget=None) -> None:
-        if self._compositor is None:
+        if self._compositor is None or self.image_size.is_empty:
             return
-        size = self.image_size
-        if size.is_empty:
-            return
+        with perf_trace.phase("repaint"):
+            self._paint_item(painter, option, widget)
 
+    def _paint_item(self, painter: QPainter, option, widget) -> None:
+        size = self.image_size
         scale = self._current_scale(painter)
         image_rect = QRectF(0.0, 0.0, float(size.w), float(size.h))
         # The device pixels the centre copy fills, which the extent outline
@@ -2077,7 +2081,8 @@ class CanvasItem(QGraphicsItem):
             # Over the whole ring, not the centre alone: a transparent sprite
             # whose ghosts showed the plain backdrop while its centre showed
             # checks would read as the ghosts being a different image.
-            self._paint_checkerboard(painter, exposed_all)
+            with perf_trace.repaint_phase("checkerboard"):
+                self._paint_checkerboard(painter, exposed_all)
 
             painter.setRenderHint(QPainter.Antialiasing, False)
 
@@ -2092,7 +2097,10 @@ class CanvasItem(QGraphicsItem):
                 # composite() inside paint(), used immediately, never stored.
                 # See the module docstring.
                 if scale < 1.0:
-                    blit = self._paint_minified(painter, image_rect, smooth, visible, frames)
+                    with perf_trace.repaint_phase("minified"):
+                        blit = self._paint_minified(
+                            painter, image_rect, smooth, visible, frames
+                        )
                     if blit is not None:
                         # Tiled, the copies step by the proxy and the
                         # checkerboard is the ring's, so the proxy is all of it.
@@ -2147,9 +2155,10 @@ class CanvasItem(QGraphicsItem):
                         if frames is None:
                             # Through the display remap over the same window
                             # the preview uses; the whole image with none set.
-                            underlay, shown, stamp = self._display_composite(
-                                preview_rect or Rect(0, 0, size.w, size.h)
-                            )
+                            with perf_trace.repaint_phase("composite"):
+                                underlay, shown, stamp = self._display_composite(
+                                    preview_rect or Rect(0, 0, size.w, size.h)
+                                )
                             blits.append(
                                 (
                                     underlay,
@@ -2166,6 +2175,7 @@ class CanvasItem(QGraphicsItem):
                         else:
                             blits.append((frames[-1][0], image_rect, image_rect, None))
                     if preview is not None:
+                        self._note_preview_shown()
                         built = preview[1]
                         blits.append(
                             (
@@ -2177,10 +2187,11 @@ class CanvasItem(QGraphicsItem):
                                 None,
                             )
                         )
-                    for image, source, dest, stamp in blits:
-                        self._blit(
-                            painter, image, source, dest, visible, exposed, smooth, stamp
-                        )
+                    with perf_trace.repaint_phase("blit"):
+                        for image, source, dest, stamp in blits:
+                            self._blit(
+                                painter, image, source, dest, visible, exposed, smooth, stamp
+                            )
             finally:
                 # Drawn, or abandoned mid-draw: frames the byte budget could
                 # not keep may go now either way.
@@ -2190,29 +2201,33 @@ class CanvasItem(QGraphicsItem):
                 painter, ReferencePlacement.OVER, image_rect, exposed_centre, smooth
             )
 
-        if not exposed_centre.isEmpty():
-            if self._grid_enabled and scale >= PIXEL_GRID_MIN_SCALE:
-                self._paint_pixel_grid(painter, exposed_centre)
-            self._paint_extent_outline(painter, filled)
+        # Two `overlays` per repaint, either side of the selection.
+        with perf_trace.repaint_phase("overlays"):
+            if not exposed_centre.isEmpty():
+                if self._grid_enabled and scale >= PIXEL_GRID_MIN_SCALE:
+                    self._paint_pixel_grid(painter, exposed_centre)
+                self._paint_extent_outline(painter, filled)
 
-        # Above the image and below the overlays: floating pixels are content,
-        # so an outline drawn over them has to stay legible against them.
-        self._paint_floating(painter, option.exposedRect, scale)
+            # Above the image and below the overlays: floating pixels are content,
+            # so an outline drawn over them has to stay legible against them.
+            self._paint_floating(painter, option.exposedRect, scale)
         # Un-intersected with `image_rect` on purpose: the selection is
         # painted past the `exposed.isEmpty()` guard above because it
         # strokes *on* the image boundary, so narrowing it to the document
         # would clip the half-hairline that lands outside.
-        self._paint_selection(painter, option.exposedRect, scale)
-        self._paint_check_marks(painter, option.exposedRect, scale, widget)
-        # Above the band it accompanies: the frame is what the user aims at,
-        # and at the identity transform the two trace the same line.
-        self._paint_transform_frame(painter, scale)
-        self._paint_tiling_lattice(painter, size, option.exposedRect)
-        self._paint_symmetry_axes(painter, image_rect, scale)
-        self._paint_offset_crosshair(painter, scale)
-        self._paint_clone_source(painter, scale)
-        self._paint_handles(painter, scale)
-        self._paint_text_caret(painter, scale)
+        with perf_trace.repaint_phase("selection"):
+            self._paint_selection(painter, option.exposedRect, scale)
+        with perf_trace.repaint_phase("overlays"):
+            self._paint_check_marks(painter, option.exposedRect, scale, widget)
+            # Above the band it accompanies: the frame is what the user aims at,
+            # and at the identity transform the two trace the same line.
+            self._paint_transform_frame(painter, scale)
+            self._paint_tiling_lattice(painter, size, option.exposedRect)
+            self._paint_symmetry_axes(painter, image_rect, scale)
+            self._paint_offset_crosshair(painter, scale)
+            self._paint_clone_source(painter, scale)
+            self._paint_handles(painter, scale)
+            self._paint_text_caret(painter, scale)
 
     def _visible_origins(
         self, size: Size, exposed: QRectF
@@ -2463,10 +2478,12 @@ class CanvasItem(QGraphicsItem):
             # left over from before a zoom-out does not.
             if preview is not None and preview[1] == whole:
                 source = preview[0]
+                self._note_preview_shown()
         if frames is None:
             if source is None:
                 size = self.image_size
-                source = self._display_composite(Rect(0, 0, size.w, size.h))[0]
+                with perf_trace.repaint_phase("composite"):
+                    source = self._display_composite(Rect(0, 0, size.w, size.h))[0]
             frames = [(source, 1.0)]
         elif source is not None:
             # Built for the shown frame alone (`_preview_frame`), so it stands
@@ -3151,6 +3168,7 @@ class CanvasItem(QGraphicsItem):
         spec share a token, so a different spec cancels them all at once.
         """
         preview, rect, step, frame, remap = key
+        perf_trace.preview_requested(preview_worker.PERF_KEY)
         inflight = self._preview_inflight_key
         token = self._preview_token
         if token is None or inflight is None or inflight[0] is not preview:
@@ -3179,6 +3197,13 @@ class CanvasItem(QGraphicsItem):
             self._preview_executor.submit(build, token, on_done)
         finally:
             self._preview_delivering_inline = False
+
+    def _note_preview_shown(self) -> None:
+        """A paint is blitting the preview buffer; the first one after a build
+        ends the perf trace's wait from request to shown."""
+        if self._preview_unshown:
+            self._preview_unshown = False
+            perf_trace.preview_shown(preview_worker.PERF_KEY)
 
     def _preview_build(self, preview, rect: Rect, step: int, frame=None, remap=None):
         """The numpy half of a rebuild, safe to run off the GUI thread.
@@ -3245,16 +3270,20 @@ class CanvasItem(QGraphicsItem):
             if isinstance(error, Cancelled):
                 return
             raise error
-        packed, entry = result
-        if entry is not None and entry[0] is self._preview:
-            self._preview_full = entry
-        # Allocated here, on the GUI thread, never on the worker.
-        buffer = ArgbBuffer(Size(packed.shape[1], packed.shape[0]))
-        buffer.array[...] = packed
-        self._preview_buffer = buffer
-        self._preview_buffer_window = (key[1], key[2], key[3])
-        self._preview_key = key
+        with perf_trace.preview_gui(preview_worker.PERF_KEY):
+            packed, entry = result
+            if entry is not None and entry[0] is self._preview:
+                self._preview_full = entry
+            # Allocated here, on the GUI thread, never on the worker.
+            buffer = ArgbBuffer(Size(packed.shape[1], packed.shape[0]))
+            buffer.array[...] = packed
+            self._preview_buffer = buffer
+            self._preview_buffer_window = (key[1], key[2], key[3])
+            self._preview_key = key
+            # The paint that first blits it ends the trace's request-to-shown wait.
+            self._preview_unshown = True
         if not self._preview_delivering_inline:
+            perf_trace.repaint_cause("preview")
             self._update_if_alive()
 
     @staticmethod
@@ -4013,6 +4042,17 @@ class _AltTapGuard(QObject):
         return False
 
 
+def _perf_brush_text(tool) -> str | None:
+    """`9 round` for the perf trace's drag header, from the tool's public
+    options; None for a tool with no Size."""
+    options = getattr(tool, "options", None) or {}
+    size = options.get("size")
+    if size is None:
+        return None
+    tip = options.get("tip")
+    return f"{size} {tip}" if tip else str(size)
+
+
 # ----------------------------------------------------------------------
 # The view
 # ----------------------------------------------------------------------
@@ -4178,6 +4218,10 @@ class CanvasWidget(QGraphicsView):
         self._caret_timer.timeout.connect(self._blink_caret)
         # Every path that can start or end typing announces itself through this.
         self.stroke_finished.connect(self._sync_text_input)
+        # A release, a commit or Escape; `_drop_stroke` covers the silent ends.
+        self.stroke_finished.connect(self._end_perf_drag)
+        # Set while a cancel runs whose caller ends the drag after it (a finish, `cancel_stroke`).
+        self._finish_follows = False
         self._tick_x = 0
         self._tick_y = 0
         self._tick_modifiers = 0
@@ -4271,12 +4315,15 @@ class CanvasWidget(QGraphicsView):
         self._split_release_timer.stop()
         if self._compositor is not None:
             self._compositor.split_cache_listener = self._split_release_timer.start
+            self._compositor.perf_owner = PERF_OWN
         self._item.set_compositor(self._compositor)
         # The overlay belongs to the document that was open, so it goes with
         # it: otherwise the outgoing document's selection is left drawn over
         # the incoming one, at coordinates that need not even be inside it.
         self.set_selection_preview(None)
         self.set_floating_block(None)
+        # Cleared here rather than through the window, so the session ends here.
+        perf_trace.preview_session_end("preview")
         self.set_preview(None)
         self.set_offset_preview(None)
         self.set_offset_marker(None)
@@ -4548,6 +4595,7 @@ class CanvasWidget(QGraphicsView):
         self._ant_phase = (self._ant_phase + SELECTION_ANT_STEP) % (
             SELECTION_ANT_DASH * 2
         )
+        perf_trace.repaint_cause("ants")
         self._item.set_ant_phase(self._ant_phase)
 
     def _step_tool_tick(self) -> None:
@@ -4571,7 +4619,10 @@ class CanvasWidget(QGraphicsView):
         if context is None:
             self._tool_timer.stop()
             return
-        self._tool.on_tick(context, self._tick_x, self._tick_y, self._tick_modifiers)
+        with perf_trace.span("tick"):
+            with perf_trace.phase("tool"):
+                self._tool.on_tick(context, self._tick_x, self._tick_y, self._tick_modifiers)
+            perf_trace.step()
 
     def invalidate(
         self, rect=None, accounts_for=None, *, inserted=(), removed=(), field_change=None
@@ -4587,13 +4638,16 @@ class CanvasWidget(QGraphicsView):
         visibility changing.
         """
         if self._compositor is not None:
-            self._compositor.invalidate(
-                rect,
-                accounts_for=accounts_for,
-                inserted=inserted,
-                removed=removed,
-                field_change=field_change,
-            )
+            perf_trace.repaint_cause("edit")
+            # Inside the tool's phase during a stroke, so its own entry there.
+            with perf_trace.inner_phase("invalidate"):
+                self._compositor.invalidate(
+                    rect,
+                    accounts_for=accounts_for,
+                    inserted=inserted,
+                    removed=removed,
+                    field_change=field_change,
+                )
             self._item.acknowledge_frame_change(rect, accounts_for)
             self._item.update()
 
@@ -4848,13 +4902,22 @@ class CanvasWidget(QGraphicsView):
         )
         if not self._stroking and not anything_to_lose:
             return False
-        self._drop_stroke()
-        context = self.tool_context()
-        if self._tool is not None and context is not None:
-            if for_step_back:
-                self._tool.discard_for_step_back(context)
-            else:
-                self._tool.on_cancel(context)
+        # The trace's drag ends after the tool's cancel work, so that work is on its line.
+        finish_follows = self._finish_follows
+        self._finish_follows = True
+        try:
+            self._drop_stroke()
+            context = self.tool_context()
+            if self._tool is not None and context is not None:
+                with perf_trace.phase("tool"):
+                    if for_step_back:
+                        self._tool.discard_for_step_back(context)
+                    else:
+                        self._tool.on_cancel(context)
+        finally:
+            self._finish_follows = finish_follows
+            if not finish_follows:
+                self._end_perf_drag()
         return True
 
     def step_back_or_cancel(self) -> bool:
@@ -5055,6 +5118,30 @@ class CanvasWidget(QGraphicsView):
         self._stroking = False
         self._stroke_button = Qt.NoButton
         self._tool_timer.stop()
+        # A focus loss comes through here with no `stroke_finished`; `cancel_stroke` ends it itself.
+        if not self._finish_follows:
+            self._end_perf_drag()
+
+    def _cancel_then_finish(self, cancel) -> None:
+        """Run `cancel`, then emit `stroke_finished`, leaving the trace's drag
+        open until the signal's slots have run, so their work is on its line."""
+        self._finish_follows = True
+        try:
+            cancel()
+        finally:
+            self._finish_follows = False
+        self.stroke_finished.emit()
+
+    def reconnect_perf_drag_end(self) -> None:
+        """Move the trace's drag end behind every `stroke_finished` slot
+        connected so far, so a listener's post-stroke work lands on the line."""
+        self.stroke_finished.disconnect(self._end_perf_drag)
+        self.stroke_finished.connect(self._end_perf_drag)
+
+    @staticmethod
+    def _end_perf_drag() -> None:
+        """Writes the perf trace's drag line, however the stroke ended."""
+        perf_trace.end_drag()
 
     def nudge_tool(self, dx: int, dy: int) -> bool:
         """Ask the tool to shift what it is holding. Returns whether it did.
@@ -5130,19 +5217,22 @@ class CanvasWidget(QGraphicsView):
         """
         if self._compositor is None:
             return
-        size = self.image_size
-        if self._item.ring_shown and not size.is_empty:
-            extent = tiled_extent(size, axes=self._item.ring_axes)
-            size = Size(extent.w, extent.h)
-        moved = self._ladder.set_index(
-            largest_fitting(displayed_size(size, self._pixel_aspect), self._viewport_size())
-        )
-        # Unconditionally, even when the ladder did not move: the viewport may
-        # have been resized since, so the overscroll margin can be stale.
-        self._apply_scale()
-        self.center_on_image()
-        if moved:
-            self.zoom_changed.emit(self.scale)
+        with perf_trace.op("zoom"):
+            size = self.image_size
+            if self._item.ring_shown and not size.is_empty:
+                extent = tiled_extent(size, axes=self._item.ring_axes)
+                size = Size(extent.w, extent.h)
+            moved = self._ladder.set_index(
+                largest_fitting(
+                    displayed_size(size, self._pixel_aspect), self._viewport_size()
+                )
+            )
+            # Unconditionally, even when the ladder did not move: the viewport may
+            # have been resized since, so the overscroll margin can be stale.
+            self._apply_scale()
+            self.center_on_image()
+            if moved:
+                self.zoom_changed.emit(self.scale)
 
     def _zoom_to(self, index: int, anchor: QPoint) -> None:
         """Move to ladder step `index`, keeping the image point under `anchor`
@@ -5165,10 +5255,11 @@ class CanvasWidget(QGraphicsView):
         if index == self._ladder.index:
             return
 
-        before = self.mapToScene(anchor)
-        self._ladder.set_index(index)
-        self._apply_scale_anchored(anchor, before)
-        self.zoom_changed.emit(self.scale)
+        with perf_trace.op("zoom"):
+            before = self.mapToScene(anchor)
+            self._ladder.set_index(index)
+            self._apply_scale_anchored(anchor, before)
+            self.zoom_changed.emit(self.scale)
 
     @property
     def pixel_aspect(self) -> Fraction:
@@ -5770,6 +5861,10 @@ class CanvasWidget(QGraphicsView):
         event.accept()
 
     def mousePressEvent(self, event) -> None:
+        with perf_trace.span("press"):
+            self._mouse_press(event)
+
+    def _mouse_press(self, event) -> None:
         if self.displayed_layer is not None:
             # The frame under the pointer is not the one a tool would edit.
             self.playback_interrupted.emit()
@@ -5829,7 +5924,12 @@ class CanvasWidget(QGraphicsView):
                 self._tick_x, self._tick_y, self._tick_modifiers = x, y, modifiers
                 self._tick_pos = QPoint(event.pos())
                 self.stroke_started.emit()
-                self._tool.on_press(context, x, y, modifiers)
+                if perf_trace.is_enabled():
+                    perf_trace.begin_drag(
+                        getattr(self._tool, "name", "tool"), _perf_brush_text(self._tool)
+                    )
+                with perf_trace.phase("tool"):
+                    self._tool.on_press(context, x, y, modifiers)
                 self._sync_text_input()
                 if self._tool.tick_interval_ms > 0:
                     self._tool_timer.setInterval(self._tool.tick_interval_ms)
@@ -5862,6 +5962,10 @@ class CanvasWidget(QGraphicsView):
         return flags
 
     def mouseMoveEvent(self, event) -> None:
+        with perf_trace.span("move"):
+            self._mouse_move(event)
+
+    def _mouse_move(self, event) -> None:
         if self._panning:
             delta = event.pos() - self._pan_origin
             self._pan_origin = event.pos()
@@ -5894,13 +5998,17 @@ class CanvasWidget(QGraphicsView):
             # The release went elsewhere while a live tool kept its stroke
             # through a focus loss: it ends here, not on a bare hover's moves.
             self._release_stroke(event)
+        if self._stroking:
+            perf_trace.note_move()
         if self._stroking and not self._panning:
             if self._tool is not None and context is not None:
                 self._note_travel(event.pos())
                 modifiers = self._stroke_modifiers(event)
                 self._tick_x, self._tick_y, self._tick_modifiers = x, y, modifiers
                 self._tick_pos = QPoint(event.pos())
-                self._tool.on_move(context, x, y, modifiers)
+                with perf_trace.phase("tool"):
+                    self._tool.on_move(context, x, y, modifiers)
+                perf_trace.step()
         # Recorded mid-pan too, so a refresh after the release uses where the
         # pointer actually is; `_refresh_footprint` hides it while panning.
         self._hover_pos = QPoint(event.pos())
@@ -5918,6 +6026,10 @@ class CanvasWidget(QGraphicsView):
         super().mouseMoveEvent(event)
 
     def mouseReleaseEvent(self, event) -> None:
+        with perf_trace.span("release"):
+            self._mouse_release(event)
+
+    def _mouse_release(self, event) -> None:
         if self._panning and event.button() == self._pan_button:
             self._hover_pos = QPoint(event.pos())
             self._end_pan()
@@ -5950,7 +6062,8 @@ class CanvasWidget(QGraphicsView):
         context = self._with_pointer(self.tool_context(), event.pos())
         if self._tool is not None and context is not None:
             x, y, _ = self.image_position(event.pos())
-            self._tool.on_release(context, x, y, self._stroke_modifiers(event))
+            with perf_trace.phase("tool"):
+                self._tool.on_release(context, x, y, self._stroke_modifiers(event))
         self._stroke_button = Qt.NoButton
         self.stroke_finished.emit()
 
@@ -6164,15 +6277,13 @@ class CanvasWidget(QGraphicsView):
         if self._stop_typing():
             # Typed text is kept, placed: one Escape never throws a paragraph
             # away, a drag-select or handle drag held at the time included.
-            self._drop_stroke()
-            self.stroke_finished.emit()
+            self._cancel_then_finish(self._drop_stroke)
             return True
         if self._stroking or self.tool_is_live or self.tool_is_awaiting_input:
             # A live tool cancels rather than commits: Escape is the user's
             # explicit "get rid of this", the one gesture in this model that
             # is not about landing the piece.
-            self.cancel_stroke()
-            self.stroke_finished.emit()
+            self._cancel_then_finish(self.cancel_stroke)
             return True
         return False
 
@@ -6288,7 +6399,12 @@ class CanvasWidget(QGraphicsView):
         self._sync_ruler_hover()
         self.cursor_position_changed.emit(0, 0, False)
 
+    def paintEvent(self, event) -> None:
+        with perf_trace.viewport_paint():
+            super().paintEvent(event)
+
     def scrollContentsBy(self, dx: int, dy: int) -> None:
+        perf_trace.repaint_cause("scroll")
         # A scroll moves the image under a pointer that has not moved.
         super().scrollContentsBy(dx, dy)
         self.refresh_tool_footprint()

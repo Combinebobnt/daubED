@@ -139,6 +139,7 @@ from functools import partial
 
 import numpy as np
 
+from daubed import perf_trace
 from daubed.core.geometry import Rect
 from daubed.core.history.scratch import TILE_SIZE
 from daubed.core.layer import BlendMode, PixelKind
@@ -460,9 +461,11 @@ class BrushTool(StrokeTool):
         An anti-aliased dab always takes the coverage path, so there is no
         disc write to fall back to."""
         height, width = kernel.shape
-        return self._accumulate(
-            kernel, self._clipped_box(left, top, width, height, size), value, selection
-        )
+        # The fine loop's dab, which never passes `_stamp_copy`'s hook.
+        with perf_trace.sub_phase("tool", "stamp"):
+            return self._accumulate(
+                kernel, self._clipped_box(left, top, width, height, size), value, selection
+            )
 
     def _stamp(self, layer, x, y, size, value, selection=None, *, side):
         # A stroke with a buffer keeps it: a disc-written pixel is invisible to

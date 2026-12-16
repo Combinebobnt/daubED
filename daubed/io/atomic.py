@@ -58,6 +58,8 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import BinaryIO
 
+from daubed import perf_trace
+
 _REPLACE_RETRIES = 5 if os.name == "nt" else 0
 _REPLACE_BACKOFF = 0.05
 
@@ -91,6 +93,7 @@ def _replace(src: Path, dst: Path) -> None:
             if attempt == _REPLACE_RETRIES:
                 raise
             replace_retries += 1
+            perf_trace.count("retries")
             time.sleep(_REPLACE_BACKOFF * 2**attempt)
 
 
@@ -121,21 +124,25 @@ def writing(path: str | os.PathLike) -> Iterator[BinaryIO]:
     try:
         tmp, tmp_path = _create_temp(path)
         with tmp:
-            yield tmp
-            tmp.flush()
-            os.fsync(tmp.fileno())
+            with perf_trace.inner_phase("write"):
+                yield tmp
+            with perf_trace.inner_phase("fsync"):
+                tmp.flush()
+                os.fsync(tmp.fileno())
         try:
             mode = stat.S_IMODE(os.stat(path).st_mode)
         except FileNotFoundError:
             pass
         else:
             os.chmod(tmp_path, mode)
-        _replace(tmp_path, path)
+        with perf_trace.inner_phase("replace"):
+            _replace(tmp_path, path)
         tmp_path = None
     finally:
         if tmp_path is not None and tmp_path.exists():
             tmp_path.unlink()
-    _fsync_directory(path.parent)
+    with perf_trace.inner_phase("fsync"):
+        _fsync_directory(path.parent)
 
 
 def write_bytes(path: str | os.PathLike, data: bytes) -> None:

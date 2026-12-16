@@ -129,6 +129,7 @@ from functools import lru_cache
 
 import numpy as np
 
+from daubed import perf_trace
 from daubed.core.geometry import (
     MAX_SYMMETRY_COPIES,
     NO_SYMMETRY,
@@ -968,7 +969,8 @@ class StrokeTool(Tool):
         """Flush, touch and invalidate once the segment's last dab is down."""
         # Before the early return, so nothing is ever left pending between
         # events, and before the touch, which must follow the last write.
-        self._end_segment(layer)
+        with perf_trace.sub_phase("tool", "segment"):
+            self._end_segment(layer)
         if not bounds:
             return  # every dab of this segment was off-image
         self._painted = True
@@ -1020,7 +1022,9 @@ class StrokeTool(Tool):
         passed: `x, y` already include it. `side` is keyword-only here and in
         every `_stamp`, as `_paint` explains.
         """
-        return self._stamp(layer, x, y, size, value, selection, side=side)
+        # Per dab, in Python: off, one bool check (no numpy loop body here).
+        with perf_trace.sub_phase("tool", "stamp"):
+            return self._stamp(layer, x, y, size, value, selection, side=side)
 
     def _stipple_mask(self, coverage, origin_x: int, origin_y: int):
         """`core.stamp.stipple_mask` through the stroke's latched pattern

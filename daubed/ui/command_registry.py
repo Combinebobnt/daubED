@@ -382,6 +382,7 @@ _MENU_COMMANDS: tuple[Command, ...] = (
     Command("help-licence", "View Licence...", ""),
     Command("help-diagnostics", "Diagnostics...", ""),
     Command("help-session-log", "Session Log...", ""),
+    Command("help-perf-trace", "Perf Trace...", ""),
     Command("help-about", "About daubED", ""),
     # Named document groups. Unbound like most of the table above: `Ctrl+G`
     # is already taken by `view-grid`, and nothing else suggested itself, so

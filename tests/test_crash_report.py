@@ -134,6 +134,40 @@ def test_extract_summary_gets_the_exception_line_from_a_round_trip():
     assert extract_summary(text) == "RuntimeError: boom"
 
 
+def test_a_report_with_perf_trace_entries_keeps_the_exception_as_its_summary():
+    """The trace section goes after the session log: anything before the log
+    marker would be read as the exception line."""
+    exc_type, exc_value, exc_tb = _make_exc()
+    text = build_report(
+        exc_type, exc_value, exc_tb, env_text="env", log_text="(empty)",
+        trace_text="[12:00:00] perf op undo: 3.0ms",
+    )
+    assert extract_summary(text) == "RuntimeError: boom"
+    assert text.index(crash_report.LOG_MARKER) < text.index(crash_report.TRACE_MARKER)
+    assert "perf op undo: 3.0ms" in text
+
+
+def test_a_report_without_trace_text_has_no_trace_section():
+    exc_type, exc_value, exc_tb = _make_exc()
+    text = build_report(exc_type, exc_value, exc_tb, env_text="env", log_text="(empty)")
+    assert crash_report.TRACE_MARKER not in text
+
+
+def test_the_crash_hook_adds_the_trace_only_while_recording(monkeypatch):
+    from daubed import app, perf_trace
+
+    perf_trace.enable(True)
+    perf_trace.mark("before the crash")
+    for n in range(crash_report.TRACE_ENTRIES + 5):
+        perf_trace.mark(f"entry {n}")
+    recorded = app._perf_trace_text()
+    perf_trace.enable(False)
+    assert app._perf_trace_text() == ""
+    assert len(recorded.splitlines()) == crash_report.TRACE_ENTRIES
+    assert "before the crash" not in recorded
+    assert recorded.endswith(f"entry {crash_report.TRACE_ENTRIES + 4}")
+
+
 def test_a_report_heads_its_traceback_only_with_pythons_own_line():
     """Python's "Traceback (most recent call last):" already names the
     section, so a heading of the report's own above it reads as a duplicate."""

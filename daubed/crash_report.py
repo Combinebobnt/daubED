@@ -62,6 +62,14 @@ FAULTHANDLER_SUMMARY = "Hard crash (signal), see faulthandler log"
 #: own: Python's "Traceback (most recent call last):" line already is one.
 LOG_MARKER = "\nSession log:\n"
 
+#: The perf trace's heading, after the session log, present only when the
+#: trace was recording at the crash.
+TRACE_MARKER = "\nPerf trace (newest entries):\n"
+
+#: How many trace entries a dump carries: the minutes before the crash, not
+#: the whole ring.
+TRACE_ENTRIES = 200
+
 
 #: What a path segment naming the user becomes once scrubbed.
 USER_PLACEHOLDER = "<user>"
@@ -136,9 +144,14 @@ def build_report(
     *,
     env_text: str,
     log_text: str,
+    trace_text: str = "",
 ) -> str:
     """The whole dump, as text: a timestamp, the environment block, the
-    traceback, then the session log.
+    traceback, the session log, then the perf trace's newest entries when it
+    was recording (`trace_text`, empty otherwise).
+
+    The trace goes last, never before the session log: `extract_summary`
+    reads the line before `LOG_MARKER` as the exception.
 
     Scrubbed once at the end rather than per section, so a home path cannot
     reach the file through whichever section nobody thought of.
@@ -157,6 +170,8 @@ def build_report(
         f"\n{tb_text}\n"
         f"{LOG_MARKER}{log_text}\n"
     )
+    if trace_text:
+        report += f"{TRACE_MARKER}{trace_text}\n"
     return scrub_home(report)
 
 

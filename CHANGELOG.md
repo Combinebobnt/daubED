@@ -166,7 +166,9 @@ The first public version, published as source only.
   Find Command... (`Ctrl+Shift+P`) searches every command, effect, adjustment,
   tool, macro, script and recipe by name, shows where each lives in the
   menus, and lists one that cannot run right now greyed with the reason. A
-  greyed menu item explains why in its tooltip.
+  greyed menu item explains why in its tooltip. Help > Perf Trace records
+  where the time goes in strokes, effects, undo, opening, saving, repaints
+  and freezes, as text to copy into a bug report about slowness.
 - **Safety.** Saving is atomic and keeps the file's permissions; closing or
   quitting asks before discarding unsaved work, unless you turn that off.
   An unhandled error writes a local crash report, with folders named after

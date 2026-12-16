@@ -176,6 +176,7 @@ from dataclasses import dataclass, field
 import numpy as np
 from PyQt5.QtGui import QImage
 
+from daubed import perf_trace
 from daubed.core.document import Document
 from daubed.core.geometry import Rect, bounding_rect_of_mask
 from daubed.core.layer import BlendMode, Layer, PixelKind
@@ -204,6 +205,9 @@ MERGE_SLACK_PX = 4096
 
 #: The most rects the pending region holds. Past it the cheapest pair merges.
 MAX_DIRTY_RECTS = 8
+
+#: The `perf_owner` tag whose passes the perf trace sees classified.
+PERF_OWN = "canvas"
 
 _F32_ONE = np.float32(1.0)
 
@@ -290,6 +294,12 @@ class DocumentCompositor:
         #: Called after every composite that built or used the split cache,
         #: so an owner can release it once the gesture goes idle.
         self.split_cache_listener: Callable[[], None] | None = None
+        #: While recording, a tagged compositor reports each pass to the perf
+        #: trace: `PERF_OWN` (the canvas's) under how much it redid, any other
+        #: tag (a borrower's, set for its call) under the tag. None: nothing.
+        self.perf_owner: str | None = None
+        # True until the first composite after an allocation, for the trace.
+        self._allocated = True
         # Start fully dirty: a freshly allocated buffer is zeroed, which is a
         # perfectly valid image (transparent) and therefore indistinguishable
         # from a correctly composited one. Nothing may assume it is up to date.
@@ -520,6 +530,7 @@ class DocumentCompositor:
             self._coverage.clear()
             self._split = None
             self._dirty = [self._document.rect]
+            self._allocated = True
 
     def composite(self) -> QImage:
         """Bring the buffer up to date and return the QImage over it.
@@ -528,6 +539,9 @@ class DocumentCompositor:
         calling scope and do not store it.
         """
         self.resize_to_document()
+        # What callers asked for, before the check below can widen it.
+        asked = self._dirty
+        widened = False
 
         fingerprint = self._compute_fingerprint()
         if fingerprint != self._fingerprint:
@@ -538,6 +552,7 @@ class DocumentCompositor:
             # the safe reading, as it always was. See the module docstring.
             if fingerprint != self._predicted_fingerprint():
                 self._dirty = [self._document.rect]
+                widened = True
                 # Some change went unacknowledged, so no bbox can be trusted.
                 self._coverage.clear()
             self._fingerprint = fingerprint
@@ -552,17 +567,50 @@ class DocumentCompositor:
             self._indices = None
 
         dirty = self._dirty
+        split = False
         if len(dirty) == 1:
             # Only a lone rect can be the split cache's.
-            if not dirty[0].is_empty and not self._composite_split(
-                dirty[0], field_uids
-            ):
-                self._composite_rect(dirty[0])
+            if not dirty[0].is_empty:
+                split = self._composite_split(dirty[0], field_uids)
+                if not split:
+                    self._composite_rect(dirty[0])
         else:
             for rect in dirty:
                 self._composite_rect(rect)
+        if self.perf_owner is not None and perf_trace.is_enabled():
+            self._perf_report(asked, widened, split)
+        self._allocated = False
         self._dirty = []
         return self._buffer.image
+
+    def _perf_report(self, asked: list[Rect], widened: bool, split: bool) -> None:
+        """Report this pass to the perf trace, one entry per rect composited.
+
+        `full-unacknowledged` is the fingerprint fallback widening a narrower
+        request: the touch-then-invalidate defect, which is otherwise silent.
+        A request that was already the whole document is `full`, whatever the
+        fallback did, so a whole-canvas invalidate is never mistaken for it.
+        """
+        dirty = [rect for rect in self._dirty if not rect.is_empty]
+        if not dirty:
+            return
+        whole = self._document.rect
+        if self.perf_owner != PERF_OWN:
+            kind = self.perf_owner
+        elif self._allocated:
+            kind = "full-initial"
+        elif widened and whole not in asked:
+            kind = "full-unacknowledged"
+        elif split:
+            # Before `full`: a dense layer's coverage is the whole document.
+            kind = "split"
+        elif dirty[0] == whole:
+            kind = "full"
+        else:
+            kind = "narrow"
+        for rect in dirty:
+            bands = -(-rect.h // self._band_rows(rect))
+            perf_trace.composite_done(kind, rect.w, rect.h, bands)
 
     # ------------------------------------------------------------------
     # The split cache
@@ -727,11 +775,7 @@ class DocumentCompositor:
         self._serial += 1
         indices = self._index_buffer() if indexed else None
 
-        # Read at call time, not bound at import, so a test can shrink it.
-        if rect.area <= SINGLE_CALL_BANDS * BAND_PIXELS:
-            rows = rect.h
-        else:
-            rows = max(1, BAND_PIXELS // rect.w)
+        rows = self._band_rows(rect)
         bands = [
             Rect(rect.x, top, rect.w, min(rows, rect.bottom - top))
             for top in range(rect.y, rect.bottom, rows)
@@ -756,6 +800,14 @@ class DocumentCompositor:
                 indices[band.slices()],
                 groups=document.layer_groups,
             )
+
+    @staticmethod
+    def _band_rows(rect: Rect) -> int:
+        """Rows per band of `rect`: all of them when it is one call."""
+        # Read at call time, not bound at import, so a test can shrink it.
+        if rect.area <= SINGLE_CALL_BANDS * BAND_PIXELS:
+            return rect.h
+        return max(1, BAND_PIXELS // rect.w)
 
     def _index_buffer(self) -> np.ndarray:
         """The canvas-sized index buffer, allocated on first use. A truecolour

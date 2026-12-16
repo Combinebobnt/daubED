@@ -54,6 +54,10 @@ def run_app(tmp_path, *args, ready_name: str = "ready", extra_env=None, wait_for
         # silently open a file at startup for every test but the one that
         # sets it on purpose.
         DAUBED_TEST_FILE_OPEN_QUEUE="",
+        # The same for the perf trace: a stale value would record every
+        # start, or append it to a file outside the test.
+        DAUBED_PERF_TRACE="",
+        DAUBED_PERF_TRACE_FILE="",
         # Set explicitly rather than inherited: the crash hook writes a dump
         # directory as its first act, and inheriting whatever the parent
         # process happens to hold would put a subprocess test's dumps in the
@@ -407,8 +411,8 @@ def _run_batch_open(
     stdout lines.
 
     The config directory is this test's own, so the child writes no real
-    settings, and `DAUBED_TEST_FILE_OPEN_QUEUE` is cleared for the reason
-    `run_app` gives: a stale value would open a file nobody passed.
+    settings, and `DAUBED_TEST_FILE_OPEN_QUEUE` and the perf trace variables
+    are cleared for the reasons `run_app` gives.
     """
     config = tmp_path / "config"
     config.mkdir(exist_ok=True)
@@ -418,6 +422,8 @@ def _run_batch_open(
         XDG_CONFIG_HOME=str(config),
         DAUBED_NO_ADDONS="1",
         DAUBED_TEST_FILE_OPEN_QUEUE="",
+        DAUBED_PERF_TRACE="",
+        DAUBED_PERF_TRACE_FILE="",
         DAUBED_CRASH_DIR=str(tmp_path / "crashes"),
     )
     env.pop("DAUBED_READY_FILE", None)
@@ -635,6 +641,8 @@ def test_run_script_runs_before_qt_is_touched(tmp_path):
         DAUBED_NO_ADDONS="",
         DAUBED_ADDON_PATH=str(empty),
         DAUBED_TEST_FILE_OPEN_QUEUE="",
+        DAUBED_PERF_TRACE="",
+        DAUBED_PERF_TRACE_FILE="",
         DAUBED_CRASH_DIR=str(tmp_path / "crashes"),
         XDG_CONFIG_HOME=str(tmp_path / "config"),
     )

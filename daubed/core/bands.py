@@ -42,6 +42,8 @@ import os
 from collections.abc import Callable, Sequence
 from concurrent.futures import ThreadPoolExecutor
 
+from daubed import perf_trace
+
 # The cap, resolved against the cores this process may use.
 _MAX_WORKERS = 4
 
@@ -79,20 +81,28 @@ def run_bands(
     writing when the caller sees it.
     """
     count = workers()
-    if len(bands) <= 1 or count == 1:
-        for top, bottom in bands:
-            fn(top, bottom)
-            on_done(top, bottom)
-        return
-    if limit is not None:
+    inline = len(bands) <= 1 or count == 1
+    if not inline and limit is not None:
         count = max(1, min(count, limit))
-    pool = ThreadPoolExecutor(max_workers=count, thread_name_prefix="daubed-bands")
-    try:
-        futures = [pool.submit(fn, top, bottom) for top, bottom in bands]
-        for future, (top, bottom) in zip(futures, bands):
-            future.result()
-            on_done(top, bottom)
-    finally:
-        # On the way out of an exception this drops the queued bands and
-        # waits for the running ones; after a full run there is nothing left.
-        pool.shutdown(wait=True, cancel_futures=True)
+    # `timer` is None unless recording: the timed path is chosen here, once per
+    # run. `on_done` is timed apart: it runs here, between bands, not on a worker.
+    with perf_trace.pool_timer("bands", 1 if inline else count) as timer:
+        if timer is not None:
+            on_done = timer.on_done(on_done)
+        if inline:
+            call = fn if timer is None else timer.wrap(fn)
+            for top, bottom in bands:
+                call(top, bottom)
+                on_done(top, bottom)
+            return
+        pool = ThreadPoolExecutor(max_workers=count, thread_name_prefix="daubed-bands")
+        submit = pool.submit if timer is None else timer.submitter(pool)
+        try:
+            futures = [submit(fn, top, bottom) for top, bottom in bands]
+            for future, (top, bottom) in zip(futures, bands):
+                future.result()
+                on_done(top, bottom)
+        finally:
+            # On the way out of an exception this drops the queued bands and
+            # waits for the running ones; after a full run there is nothing left.
+            pool.shutdown(wait=True, cancel_futures=True)
