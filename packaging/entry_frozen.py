@@ -321,7 +321,7 @@ def _smoke() -> int:
     from PyQt5.QtGui import QIcon
     from PyQt5.QtWidgets import QApplication
 
-    from daubed.app import app_icon_path
+    from daubed.app import _delete_widgets_before_application, app_icon_path
     from daubed.ui.main_window import MainWindow
     from daubed.ui.theme import apply_theme
 
@@ -346,6 +346,10 @@ def _smoke() -> int:
         failures.append("QApplication.windowIcon() has no sizes (app_icon.png not bundled?)")
     else:
         print("OK  application window icon loaded")
+
+    # As main() does: returning frees `app` before `window`, and PyQt5 then
+    # deletes the window from inside the dying QApplication (a segfault on Windows).
+    _delete_widgets_before_application(app, window)
 
     if failures:
         print("\nSMOKE FAILED:")
