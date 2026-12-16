@@ -101,7 +101,7 @@ def test_filtering_keeps_the_previous_raw_row_across_bands(monkeypatch):
     compressed = png_codec.encode_pixels(pixels, 7, 5, 8, 0)
     first = bytes([1, 129, 254, 2, 254, 2, 254, 2])
     up = bytes([2, 0, 0, 0, 0, 0, 0, 0])
-    assert compressed == zlib.compress(first + 4 * up, level=9)
+    assert compressed == zlib.compress(first + 4 * up, level=png_codec.ZLIB_LEVEL)
 
 
 def test_multi_idat_split_decodes_correctly():

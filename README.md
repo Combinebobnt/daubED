@@ -32,12 +32,13 @@ inventory.
 
 ## Download
 
-Prebuilt builds for Linux x86_64, 64-bit Windows and Apple Silicon Macs will
-be attached to the [Releases](https://github.com/Combinebobnt/daubED/releases)
-page, and will be the easiest way to get the program: no Python install
-needed. None is published yet, so for now run it from source, below.
+Prebuilt builds for Linux x86_64, 64-bit Windows and Apple Silicon Macs are
+attached to each release on the
+[Releases](https://github.com/Combinebobnt/daubED/releases) page, and are the
+easiest way to get the program: no Python install needed. Anything else runs
+from source, below.
 
-**Windows (UNTESTED!):** Windows 10 or 11, 64-bit. Download
+**Windows:** Windows 10 or 11, 64-bit. Download
 `daubED-<version>-windows-x86_64.zip`, right-click it and choose Extract All,
 then run `daubED.exe` inside the extracted `daubED` folder. Don't run it from
 inside the zip: Windows would start it without the files beside it. The
@@ -186,9 +187,14 @@ every command's current key, filterable by name or key.
 - **Linux:** developed and tested on Debian 12 with Python 3.11. It has also
   been started on a Wayland desktop from the launcher.
 - **Windows:** the test suite runs on Windows Server 2025 in CI, and the
-  Windows bundle is built and start-up checked there, but the program has
-  not been run on a Windows desktop yet. Until it has, treat the Windows
-  download and `LAUNCH_daubED_Windows.bat` as untested.
+  Windows bundle is built and start-up checked there. The bundle has also
+  been run by hand on Windows 10, opening files and saving them, including
+  over a file Explorer is previewing and into a network share. A save to a
+  path within about 14 characters of Windows'
+  260-character limit fails with an error naming a temporary file, leaving
+  any existing file untouched.
+  Windows 11 and `LAUNCH_daubED_Windows.bat` have not been run by a person
+  yet, so treat the launcher as untested.
 - **macOS:** the Apple Silicon app is built and start-up checked on a
   hosted macOS 15 runner in CI, but has never been run by a person. Until it
   has, treat the macOS download and `LAUNCH_daubED_LinuxMac.sh` on macOS as

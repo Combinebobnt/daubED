@@ -5,4 +5,4 @@ classic game-engine formats."""
 #: anything Qt-free can read it: the packaging spec and the AppImage build
 #: script both need it without importing PyQt5. `CHANGELOG.md`'s newest
 #: heading must match, which `tests/test_version.py` pins.
-__version__ = "0.1-dev"
+__version__ = "1.0"

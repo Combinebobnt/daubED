@@ -4,9 +4,9 @@ Notable user-visible changes, newest first. Versions are numbered
 `Major.Minor`; the heading of the newest section is what
 `daubed.__version__` must say, which `tests/test_version.py` pins.
 
-## [0.1-dev]
+## [1.0] - 2026-12-16
 
-The first public version, published as source only.
+The first release.
 
 ### Added
 
@@ -19,7 +19,9 @@ The first public version, published as source only.
   opened as truecolour still saves back into its own palette.
 - **Formats.** PNG through daubED's own codec: bit depth, palette, `tRNS`,
   `grAb` sprite offsets and ancillary chunks round-trip, and a large PNG
-  opens in about a second whatever row filters it was saved with. `.daub`, the native
+  opens in about a second whatever row filters it was saved with. PNGs save
+  at zlib's standard compression level, several times faster than its
+  smallest for a few percent more bytes. `.daub`, the native
   format (a zip of one PNG per layer and a manifest), keeps layers, groups,
   blend settings, palette and offsets. Also read and written, each within
   the limits its save dialog names: Animated PNG, GIF, BMP, TGA, TIFF, Doom
@@ -181,7 +183,9 @@ The first public version, published as source only.
   an AppImage with PyInstaller, on the host or in a pinned Debian 12
   container, carrying the licence texts of the libraries bundled.
 - **Windows download.** A 64-bit Windows build, a zip to extract and run with
-  no Python install, built and start-up checked on a hosted Windows runner.
+  no Python install, built and start-up checked on a hosted Windows runner
+  and run by hand on Windows 10, saving over a file Explorer is previewing
+  included.
 - **macOS download.** A zipped app for Apple Silicon Macs (macOS 14 or
   later), not notarized, built and start-up checked on a hosted macOS
   runner only.
